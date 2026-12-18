@@ -3,8 +3,10 @@ import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
 
 const KEY = 'discipline-app-v1';
-const APP_VERSION_CODE = 9;
-const APP_VERSION_NAME = '1.8';
+const BACKUP_KEY = 'discipline-app-v1-backup';
+const SUBJECTS_KEY = 'questbound-subjects-v1';
+const APP_VERSION_CODE = 10;
+const APP_VERSION_NAME = '1.9';
 const UPDATE_URL = 'https://raw.githubusercontent.com/sibtainucp-tech/discipline-app/main/version.json';
 async function checkForUpdate() {
   try {
@@ -105,25 +107,41 @@ function defaultState() {
     points: 0, snoozes: {}, activeTimer: null, activeUrge: null,
   };
 }
+function mergeSubjects(a, b) {
+  const map = {};
+  [...(a || []), ...(b || [])].forEach((x) => { if (x && x.name) { const k = String(x.name).trim().toLowerCase(); const prev = map[k] || {}; map[k] = { name: String(x.name).trim(), weak: !!(prev.weak || x.weak), quiz: x.quiz || x.examDate || x.date || prev.quiz || '' }; } });
+  return Object.values(map);
+}
 function load() {
-  try {
-    const raw = localStorage.getItem(KEY);
-    if (raw) {
-      const st = { ...defaultState(), ...JSON.parse(raw) };
-      st.settings = { ...defaultState().settings, ...(st.settings || {}) };
-      st.subjects = (Array.isArray(st.subjects) ? st.subjects : []).filter((x) => x && x.name).map((x) => ({ name: String(x.name), weak: !!x.weak, quiz: x.quiz || x.examDate || x.date || '' }));
-      // migrate: give old blocks a start time, sequential from focus start per day
-      const cursor = {};
-      (st.blocks || []).forEach((b) => {
-        if (!b.startTime) { b.startTime = cursor[b.date] || st.focusStart || '20:00'; }
-        cursor[b.date] = addMins(b.startTime, (b.minutes || 30) + 10);
-      });
-      return st;
-    }
-  } catch (e) { /* ignore */ }
+  let main = null, backup = null, savedSubjects = [];
+  try { main = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) {}
+  try { backup = JSON.parse(localStorage.getItem(BACKUP_KEY) || 'null'); } catch (e) {}
+  try { savedSubjects = JSON.parse(localStorage.getItem(SUBJECTS_KEY) || '[]'); } catch (e) {}
+  const raw = main && main.onboarded ? main : (backup && backup.onboarded ? backup : main || backup);
+  if (raw) {
+    const st = { ...defaultState(), ...raw };
+    st.settings = { ...defaultState().settings, ...(st.settings || {}) };
+    st.subjects = mergeSubjects(mergeSubjects(raw.subjects, backup && backup.subjects), savedSubjects);
+    const cursor = {};
+    (st.blocks || []).forEach((b) => {
+      if (!b.startTime) { b.startTime = cursor[b.date] || st.focusStart || '20:00'; }
+      cursor[b.date] = addMins(b.startTime, (b.minutes || 30) + 10);
+    });
+    return st;
+  }
   return defaultState();
 }
-
+function saveState(s) {
+  try {
+    const prev = localStorage.getItem(KEY);
+    if (prev) { try { const old = JSON.parse(prev); if (old && old.onboarded) localStorage.setItem(BACKUP_KEY, prev); } catch (e) {} }
+    const merged = { ...s, subjects: mergeSubjects(s.subjects, JSON.parse(localStorage.getItem(SUBJECTS_KEY) || '[]')) };
+    // Only shrink subjects when user explicitly edits: editor sets flag via window
+    if (window.__qbSubjectsEdited) { merged.subjects = s.subjects; window.__qbSubjectsEdited = false; }
+    localStorage.setItem(SUBJECTS_KEY, JSON.stringify(merged.subjects || []));
+    localStorage.setItem(KEY, JSON.stringify(merged));
+  } catch (e) { /* keep running */ }
+}
 // ---------- recurrence ----------
 function occursOn(task, date) {
   if (task.paused || task.ended) return false;
@@ -229,12 +247,12 @@ export default function App() {
   const [lock, setLock] = useState(null); // {kind:'block'|'task', id, date}
   const [urgeOpen, setUrgeOpen] = useState(false);
   const [updateInfo, setUpdateInfo] = useState(null);
-  const [updateDismissed, setUpdateDismissed] = useState(false);
+  const [updateDismissed, setUpdateDismissed] = useState(() => { try { return Number(localStorage.getItem('qb-dismissed-update') || 0); } catch (e) { return 0; } });
   useEffect(() => { checkForUpdate().then((v) => { if (v) setUpdateInfo(v); }); }, []);
   const first = useRef(true);
   useEffect(() => { if (s.activeTimer && !lock) setLock(s.activeTimer); if (s.activeUrge && !urgeOpen) setUrgeOpen(true); }, []);
 
-  useEffect(() => { try { localStorage.setItem(KEY, JSON.stringify(s)); } catch (e) { /* storage unavailable, keep running */ } }, [s]);
+  useEffect(() => { saveState(s); }, [s]);
   useEffect(() => {
     const onPop = () => { if (lock) setLock(null); else if (urgeOpen) setUrgeOpen(false); else if (sheet) setSheet(null); else if (view !== 'today') setView('today'); };
     window.addEventListener('popstate', onPop); return () => window.removeEventListener('popstate', onPop);
@@ -374,14 +392,14 @@ export default function App() {
     <div className="app">
       {view === 'today' && (
         <div className="screen">
-          {updateInfo && !updateDismissed && (
+          {updateInfo && updateDismissed !== updateInfo.versionCode && (
             <div className="banner cardin" style={{ background: 'var(--olive, #39442f)' }}>
               <div className="beyebrow"><Icon name="arrow" size={16} />Update available · v{updateInfo.versionName}</div>
               <h3>Questbound {updateInfo.versionName} is ready</h3>
               <p>{updateInfo.notes || 'A newer version is available.'} Android will ask you to confirm the install, that one tap is required.</p>
               <div className="acts">
                 <button style={{ background: 'var(--lime)', color: '#14181a' }} onClick={() => startUpdateDownload(updateInfo)}><Icon name="arrow" size={16} />Update now</button>
-                <button style={{ background: 'rgba(255,255,255,.2)', color: '#fff' }} onClick={() => setUpdateDismissed(true)}>Later</button>
+                <button style={{ background: 'rgba(255,255,255,.2)', color: '#fff' }} onClick={() => { setUpdateDismissed(updateInfo.versionCode); try { localStorage.setItem('qb-dismissed-update', String(updateInfo.versionCode)); } catch (e) {} }}>Later</button>
               </div>
             </div>
           )}
@@ -1492,7 +1510,7 @@ function Settings({ s, up, close }) {
         <p className="sub">{s.name || 'No name'} · {(s.roles || []).join(', ')} · Focus {fmtTime(s.focusStart)} to {fmtTime(s.focusEnd)}</p>
       </div>
       <div className="field"><label>App updates</label>
-        <p className="sub">Questbound v{APP_VERSION_NAME}. Updates download inside the app, Android then asks for one tap to confirm the install. Silent install is not allowed for apps outside the Play Store.</p>
+        <p className="sub"><strong>Installed version: Questbound v{APP_VERSION_NAME} (build {APP_VERSION_CODE})</strong><br/> Updates download inside the app, Android then asks for one tap to confirm the install. Silent install is not allowed for apps outside the Play Store.</p>
         <div className="flex" style={{ marginTop: 10, flexWrap: 'wrap' }}>
           <button className="smallbtn" onClick={async () => { setUpdateMsg('Checking...'); const v = await checkForUpdate(); if (v) { setSettingsUpdate(v); setUpdateMsg('Update available: v' + v.versionName + '. ' + (v.notes || '')); } else setUpdateMsg('You are on the latest version.'); }}>Check for updates</button>
           {settingsUpdate && <button className="smallbtn alt" onClick={() => startUpdateDownload(settingsUpdate)}>Download and install v{settingsUpdate.versionName}</button>}
@@ -1503,14 +1521,14 @@ function Settings({ s, up, close }) {
         <p className="sub">Remove pre-added quests from the old version. Your own tasks, points and streak stay untouched.</p>
         <button className="smallbtn" style={{ marginTop: 10 }} onClick={() => up((n) => { n.blocks = n.blocks.filter((b) => !isStarterBlock(b)); n.starterCleanupDismissed = true; })}>Remove starter quests</button>
       </div>
-      <button className="ghost danger" onClick={() => { if (window.confirm('Reset everything? This deletes all local data.')) { try { localStorage.removeItem(KEY); } catch (e) {} location.reload(); } }}>Reset app data</button>
+      <button className="ghost danger" onClick={() => { if (window.confirm('Reset everything? This deletes all local data.')) { try { localStorage.removeItem(KEY); localStorage.removeItem(BACKUP_KEY); localStorage.removeItem(SUBJECTS_KEY); } catch (e) {} location.reload(); } }}>Reset app data</button>
     </Page>
   );
 }
 
 function SubjectsEditor({ s, up }) {
   const [name, setName] = useState(''); const [quiz, setQuiz] = useState(''); const [weak, setWeak] = useState(false);
-  const patch = (i, data) => up((n) => { n.subjects = sortedSubjects(n.subjects).map((x, j) => j === i ? { ...x, ...data } : x); });
+  const patch = (i, data) => { window.__qbSubjectsEdited = true; up((n) => { n.subjects = sortedSubjects(n.subjects).map((x, j) => j === i ? { ...x, ...data } : x); }); };
   const list = sortedSubjects(s.subjects);
   return (
     <div className="field"><label>Edit subjects</label>
@@ -1521,7 +1539,7 @@ function SubjectsEditor({ s, up }) {
           <div className="flex" style={{ marginTop: 8, flexWrap: 'wrap' }}>
             <button className={'chip' + (x.weak ? ' on' : '')} onClick={() => patch(i, { weak: !x.weak })}>{x.weak ? 'Weak' : 'Mark weak'}</button>
             <input type="date" aria-label="Quiz or exam date" value={x.quiz || ''} style={{ flex: 1, minWidth: 150 }} onChange={(e) => patch(i, { quiz: e.target.value })} />
-            <button className="iconmini danger" aria-label={'Delete ' + x.name} onClick={() => { if (window.confirm('Delete subject ' + x.name + '?')) up((n) => { n.subjects = sortedSubjects(n.subjects).filter((y, j) => j !== i); }); }}><Icon name="trash" size={15} /></button>
+            <button className="iconmini danger" aria-label={'Delete ' + x.name} onClick={() => { if (window.confirm('Delete subject ' + x.name + '?')) { window.__qbSubjectsEdited = true; up((n) => { n.subjects = sortedSubjects(n.subjects).filter((y, j) => j !== i); }); } }}><Icon name="trash" size={15} /></button>
           </div>
           {x.quiz && x.quiz >= today() && <div className="sub" style={{ marginTop: 6 }}>Quiz {fmtDate(x.quiz)} · {countdownLabel(x.quiz)}</div>}
         </div>
