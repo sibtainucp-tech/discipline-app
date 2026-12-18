@@ -3,8 +3,8 @@ import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
 
 const KEY = 'discipline-app-v1';
-const APP_VERSION_CODE = 7;
-const APP_VERSION_NAME = '1.6';
+const APP_VERSION_CODE = 8;
+const APP_VERSION_NAME = '1.7';
 const UPDATE_URL = 'https://raw.githubusercontent.com/sibtainucp-tech/discipline-app/main/version.json';
 async function checkForUpdate() {
   try {
