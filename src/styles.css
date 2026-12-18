@@ -261,3 +261,6 @@ h2{font-size:20px;margin:22px 0 12px;font-weight:900}
 .textact{background:none;border:0;color:rgba(20,24,26,.78);font-size:15px;font-weight:800;padding:10px 8px}
 .quest.darkcard .textact{color:rgba(255,255,255,.85)}
 .heroicons{position:absolute;top:14px;right:14px}
+.notcharrow{background:#fffefa}
+.tlpill .tt{white-space:normal}
+.tlpill .trange{text-transform:none;letter-spacing:0}
