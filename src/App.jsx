@@ -5,8 +5,8 @@ import { LocalNotifications } from '@capacitor/local-notifications';
 const KEY = 'discipline-app-v1';
 const BACKUP_KEY = 'discipline-app-v1-backup';
 const SUBJECTS_KEY = 'questbound-subjects-v1';
-const APP_VERSION_CODE = 10;
-const APP_VERSION_NAME = '1.9';
+const APP_VERSION_CODE = 11;
+const APP_VERSION_NAME = '2.0';
 const UPDATE_URL = 'https://raw.githubusercontent.com/sibtainucp-tech/discipline-app/main/version.json';
 async function checkForUpdate() {
   try {
@@ -581,7 +581,7 @@ export default function App() {
       {sheet === 'notifs' && <Notifs s={s} up={up} close={() => setSheet(null)} completeTask={completeTask} snoozeTask={snoozeTask} setLock={setLock} />}
       {sheet === 'rewards' && <Rewards s={s} up={up} streak={streak} score={score} close={() => setSheet(null)} />}
       {sheet === 'records' && <Records s={s} close={() => setSheet(null)} />}
-      {sheet === 'settings' && <Settings s={s} up={up} close={() => setSheet(null)} />}
+      {sheet === 'settings' && <Settings s={s} up={up} close={() => setSheet(null)} openStudy={() => { const sc = s.categories.find(isStudyCat); if (sc) { setCatId(sc.id); setSheet('catdetail'); } else { setView('tasks'); setSheet(null); } }} />}
       {snoozeTarget && <SnoozeSheet task={snoozeTarget} close={() => setSnoozeTarget(null)} apply={applySnooze} intensity={s.settings.intensity} />}
       {urgeOpen && <UrgeFlow s={s} up={up} close={() => setUrgeOpen(false)} />}
       {lock && <LockIn s={s} up={up} lock={lock} close={() => setLock(null)} completeTask={completeTask} catOf={catOf} />}
@@ -1014,22 +1014,7 @@ function CategoryDetail({ s, up, catId, close, setEditTask, setEditCat, setSheet
         <span className="notcharrow big"><Icon name="arrow" size={20} /></span>
       </div>
       <button className="primary black" onClick={() => { setEditTask(null); setSheet('task'); }}><Icon name="plus" size={20} />Add Task in {cat.name}</button>
-      {isStudyCat(cat) && (
-        <div className="card" style={{ borderRadius: 30, padding: 20 }}>
-          <h2>Your Subjects</h2>
-          <p className="sub" style={{ marginTop: 4 }}>From your setup. Tap a subject to add a study quest for today.</p>
-          {sortedSubjects(s.subjects).length === 0 && <div className="empty">No subjects yet. Add them in Settings, Edit subjects.</div>}
-          {sortedSubjects(s.subjects).map((x) => (
-            <button key={x.name} className="subjectrow" onClick={() => startStudy(x)}>
-              <span className="icontile" style={{ background: x.weak ? 'var(--amber)' : catColor(cat), width: 38, height: 38, borderRadius: 13 }}><Icon name="book" size={19} /></span>
-              <span className="grow"><span className="t">{x.name}</span>
-                <span className="c">{x.weak ? 'Weak, start here' : 'Study quest'}{x.quiz && x.quiz >= t ? ' · Quiz ' + fmtDate(x.quiz) + ' (' + countdownLabel(x.quiz) + ')' : x.quiz ? ' · Quiz was ' + fmtDate(x.quiz) : ''}</span></span>
-              {x.weak && <span className="tag amber">Weak</span>}
-              <span className="workpill"><Icon name="plus" size={15} />Study</span>
-            </button>
-          ))}
-        </div>
-      )}
+      {isStudyCat(cat) && <SubjectsManager s={s} up={up} cat={cat} startStudy={startStudy} />}
       {blocks.length > 0 && (
         <div className="card" style={{ borderRadius: 30, padding: 20 }}>
           <h2>Today's Blocks</h2>
@@ -1457,7 +1442,7 @@ function Records({ s, close }) {
   );
 }
 
-function Settings({ s, up, close }) {
+function Settings({ s, up, close, openStudy }) {
   const native = typeof window !== 'undefined' && !!window.AndroidBridge;
   const [perm, setPerm] = useState(() => {
     if (native) {
@@ -1498,7 +1483,10 @@ function Settings({ s, up, close }) {
           }}>Enable notifications ({perm})</button>
         )}
       </div>
-      <SubjectsEditor s={s} up={up} />
+      <div className="field"><label>Subjects</label>
+        <p className="sub">Subjects live in your Study category. Add, edit, mark weak and set quiz dates there.</p>
+        <button className="smallbtn" style={{ marginTop: 10 }} onClick={openStudy}><Icon name="book" size={16} />Manage subjects in Study</button>
+      </div>
       <div className="field"><label>Roles</label>
         <div className="chips">{ROLES.map((r) => <button key={r} className={'chip' + ((s.roles || []).includes(r) ? ' on' : '')} onClick={() => up((n) => { n.roles = (n.roles || []).includes(r) ? n.roles.filter((x) => x !== r) : [...(n.roles || []), r]; })}>{r}</button>)}</div>
       </div>
@@ -1526,32 +1514,61 @@ function Settings({ s, up, close }) {
   );
 }
 
-function SubjectsEditor({ s, up }) {
+function SubjectsManager({ s, up, cat, startStudy }) {
+  const t = today();
   const [name, setName] = useState(''); const [quiz, setQuiz] = useState(''); const [weak, setWeak] = useState(false);
-  const patch = (i, data) => { window.__qbSubjectsEdited = true; up((n) => { n.subjects = sortedSubjects(n.subjects).map((x, j) => j === i ? { ...x, ...data } : x); }); };
+  const [adding, setAdding] = useState(false); const [editKey, setEditKey] = useState(null);
   const list = sortedSubjects(s.subjects);
+  const patch = (key, data) => { window.__qbSubjectsEdited = true; if (data.name !== undefined) setEditKey(data.name); up((n) => { n.subjects = (n.subjects || []).map((x) => x.name === key ? { ...x, ...data } : x); }); };
+  const remove = (x) => { if (window.confirm('Delete subject ' + x.name + '?')) { window.__qbSubjectsEdited = true; up((n) => { n.subjects = (n.subjects || []).filter((y) => y.name !== x.name); }); setEditKey(null); } };
+  const add = () => { if (!name.trim()) return; window.__qbSubjectsEdited = true; up((n) => { n.subjects = [...(n.subjects || []), { name: name.trim(), weak, quiz }]; }); setName(''); setQuiz(''); setWeak(false); setAdding(false); };
   return (
-    <div className="field"><label>Edit subjects</label>
-      <p className="sub">These drive study quests, weak subject suggestions and quiz deadlines.</p>
+    <div className="card" style={{ borderRadius: 30, padding: 20 }}>
+      <div className="flex" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+        <h2>Your Subjects</h2>
+        <button className="smallbtn" onClick={() => setAdding(!adding)}><Icon name="plus" size={15} />Add subject</button>
+      </div>
+      <p className="sub" style={{ marginTop: 4 }}>Tap a subject to add a study quest. Use the pencil to edit, mark weak, set a quiz date or delete.</p>
+      {list.length === 0 && !adding && <div className="empty">No subjects yet. Tap Add subject and add your first one.</div>}
       {list.map((x, i) => (
-        <div key={x.name + i} className="subjectedit">
-          <input value={x.name} aria-label="Subject name" onChange={(e) => patch(i, { name: e.target.value })} />
-          <div className="flex" style={{ marginTop: 8, flexWrap: 'wrap' }}>
-            <button className={'chip' + (x.weak ? ' on' : '')} onClick={() => patch(i, { weak: !x.weak })}>{x.weak ? 'Weak' : 'Mark weak'}</button>
-            <input type="date" aria-label="Quiz or exam date" value={x.quiz || ''} style={{ flex: 1, minWidth: 150 }} onChange={(e) => patch(i, { quiz: e.target.value })} />
-            <button className="iconmini danger" aria-label={'Delete ' + x.name} onClick={() => { if (window.confirm('Delete subject ' + x.name + '?')) { window.__qbSubjectsEdited = true; up((n) => { n.subjects = sortedSubjects(n.subjects).filter((y, j) => j !== i); }); } }}><Icon name="trash" size={15} /></button>
+        <div key={x.name + i}>
+          <div className="subjectrow">
+            <button className="subjectmain" onClick={() => startStudy(x)}>
+              <span className="icontile" style={{ background: x.weak ? 'var(--amber)' : catColor(cat), width: 38, height: 38, borderRadius: 13 }}><Icon name="book" size={19} /></span>
+              <span className="grow"><span className="t">{x.name}</span>
+                <span className="c">{x.weak ? 'Weak, start here' : 'Study quest'}{x.quiz && x.quiz >= t ? ' \u00b7 Quiz ' + fmtDate(x.quiz) + ' (' + countdownLabel(x.quiz) + ')' : x.quiz ? ' \u00b7 Quiz was ' + fmtDate(x.quiz) : ''}</span></span>
+              {x.weak && <span className="tag amber">Weak</span>}
+              <span className="workpill"><Icon name="plus" size={15} />Study</span>
+            </button>
+            <button className="iconmini" aria-label={'Edit ' + x.name} onClick={() => setEditKey(editKey === x.name ? null : x.name)}><Icon name="pencil" size={15} /></button>
           </div>
-          {x.quiz && x.quiz >= today() && <div className="sub" style={{ marginTop: 6 }}>Quiz {fmtDate(x.quiz)} · {countdownLabel(x.quiz)}</div>}
+          {editKey === x.name && (
+            <div className="subjectedit">
+              <input value={x.name} aria-label="Subject name" onChange={(e) => patch(x.name, { name: e.target.value })} />
+              <div className="flex" style={{ marginTop: 8, flexWrap: 'wrap' }}>
+                <button className={'chip' + (x.weak ? ' on' : '')} onClick={() => patch(x.name, { weak: !x.weak })}>{x.weak ? 'Weak' : 'Mark weak'}</button>
+                <input type="date" aria-label="Quiz or exam date" value={x.quiz || ''} style={{ flex: 1, minWidth: 150 }} onChange={(e) => patch(x.name, { quiz: e.target.value })} />
+                <button className="iconmini danger" aria-label={'Delete ' + x.name} onClick={() => remove(x)}><Icon name="trash" size={15} /></button>
+              </div>
+              {x.quiz && x.quiz >= t && <div className="sub" style={{ marginTop: 6 }}>Quiz {fmtDate(x.quiz)} \u00b7 {countdownLabel(x.quiz)}</div>}
+              <button className="smallbtn" style={{ marginTop: 10 }} onClick={() => setEditKey(null)}>Done</button>
+            </div>
+          )}
         </div>
       ))}
-      <div className="flex" style={{ marginTop: 10, flexWrap: 'wrap' }}>
-        <input className="grow" value={name} onChange={(e) => setName(e.target.value)} placeholder="New subject" style={{ minWidth: 160, border: '1px solid transparent', background: 'var(--surface-alt)', borderRadius: 16, padding: '14px 16px', fontWeight: 600 }} />
-        <input type="date" aria-label="New subject quiz date" value={quiz} onChange={(e) => setQuiz(e.target.value)} style={{ border: '1px solid transparent', background: 'var(--surface-alt)', borderRadius: 16, padding: '14px 16px', fontWeight: 600 }} />
-      </div>
-      <div className="flex" style={{ marginTop: 10 }}>
-        <button className={'chip' + (weak ? ' on' : '')} onClick={() => setWeak(!weak)}>Weak</button>
-        <button className="smallbtn" disabled={!name.trim()} onClick={() => { up((n) => { n.subjects = [...(n.subjects || []), { name: name.trim(), weak, quiz }]; }); setName(''); setQuiz(''); setWeak(false); }}>Add subject</button>
-      </div>
+      {adding && (
+        <div className="subjectedit">
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Subject name, for example OOP" aria-label="New subject name" />
+          <div className="flex" style={{ marginTop: 8, flexWrap: 'wrap' }}>
+            <button className={'chip' + (weak ? ' on' : '')} onClick={() => setWeak(!weak)}>Weak</button>
+            <input type="date" aria-label="New subject quiz date" value={quiz} onChange={(e) => setQuiz(e.target.value)} style={{ flex: 1, minWidth: 150 }} />
+          </div>
+          <div className="flex" style={{ marginTop: 10 }}>
+            <button className="smallbtn" disabled={!name.trim()} onClick={add}>Add subject</button>
+            <button className="smallbtn alt" onClick={() => setAdding(false)}>Cancel</button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
