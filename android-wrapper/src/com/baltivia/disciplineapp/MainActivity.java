@@ -5,10 +5,44 @@ import android.os.*;
 import android.webkit.*;
 import android.Manifest;
 import android.content.pm.PackageManager;
+import android.app.DownloadManager;
+import android.content.*;
+import android.net.Uri;
+import android.os.Environment;
 public class MainActivity extends Activity {
   public class Bridge {
     @JavascriptInterface public void notify(String title,String body){ ReminderReceiver.schedule(MainActivity.this,(int)(System.currentTimeMillis()%2000000000),title,body,System.currentTimeMillis()+500); }
     @JavascriptInterface public void schedule(int id,String title,String body,double at){ ReminderReceiver.schedule(MainActivity.this,id,title,body,(long)at); }
+    @JavascriptInterface public void cancel(int id){ ReminderReceiver.cancel(MainActivity.this,id); }
+    @JavascriptInterface public void downloadAndInstall(final String url){
+      runOnUiThread(() -> {
+        try{
+          DownloadManager dm=(DownloadManager)getSystemService(DOWNLOAD_SERVICE);
+          DownloadManager.Request req=new DownloadManager.Request(Uri.parse(url));
+          req.setTitle("Questbound update"); req.setDescription("Downloading the latest Questbound");
+          req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+          req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS,"questbound.apk");
+          req.setMimeType("application/vnd.android.package-archive");
+          final long id=dm.enqueue(req);
+          BroadcastReceiver done=new BroadcastReceiver(){
+            public void onReceive(Context c,Intent i){
+              if(i.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID,-1)!=id) return;
+              try{ unregisterReceiver(this); }catch(Exception e){}
+              Uri uri=dm.getUriForDownloadedFile(id);
+              if(uri==null) return;
+              Intent install=new Intent(Intent.ACTION_VIEW);
+              install.setDataAndType(uri,"application/vnd.android.package-archive");
+              install.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_GRANT_READ_URI_PERMISSION);
+              startActivity(install);
+            }
+          };
+          if(Build.VERSION.SDK_INT>=33) registerReceiver(done,new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE),Context.RECEIVER_EXPORTED);
+          else registerReceiver(done,new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE));
+        }catch(Exception e){
+          startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(url)));
+        }
+      });
+    }
     @JavascriptInterface public void requestPermission(){ if(Build.VERSION.SDK_INT>=33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED) requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},1); }
     @JavascriptInterface public String permissionStatus(){
       if(Build.VERSION.SDK_INT<33) return "granted";
