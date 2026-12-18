@@ -1,0 +1,11 @@
+node_modules/
+dist/
+android/
+build-apk/
+android-wrapper/assets/
+android-wrapper/res/mipmap-*/
+!android-wrapper/res/mipmap-anydpi-v26/
+debug.keystore
+*.apk
+*.aab
+.DS_Store
