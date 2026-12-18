@@ -1156,6 +1156,7 @@ function LockIn({ s, up, lock, close, completeTask, catOf }) {
   const [phase, setPhase] = useState('setup');
   const [checks, setChecks] = useState([false, false, false, false]);
   const [what, setWhat] = useState(''); const [why, setWhy] = useState('');
+  const [mins, setMins] = useState(totalMins);
   const [left, setLeft] = useState(totalMins * 60);
   const [reason, setReason] = useState(''); const [reflect, setReflect] = useState('');
   useEffect(() => {
@@ -1166,7 +1167,7 @@ function LockIn({ s, up, lock, close, completeTask, catOf }) {
   if (!item) return null;
   const cat = catOf(item.categoryId);
   const mm = String(Math.floor(left / 60)).padStart(2, '0'); const ss = String(left % 60).padStart(2, '0');
-  const frac = totalMins ? left / (totalMins * 60) : 0;
+  const frac = mins ? left / (mins * 60) : 0;
   const C = 2 * Math.PI * 106;
   const finish = (ok) => {
     if (lock.kind === 'block') {
@@ -1187,6 +1188,14 @@ function LockIn({ s, up, lock, close, completeTask, catOf }) {
         <div style={{ marginTop: 16 }}>
           <div className="field"><label>Exactly what will you do?</label><input value={what} onChange={(e) => setWhat(e.target.value)} placeholder="One clear task" /></div>
           <div className="field"><label>Why does it matter?</label><input value={why} onChange={(e) => setWhy(e.target.value)} placeholder="Your reason" /></div>
+          <div className="field"><label>Duration</label>
+            <div className="flex">
+              {[25, totalMins, 45].filter((v, i, a) => a.indexOf(v) === i).map((m) => (
+                <button key={m} className="chip grow" style={mins === m ? { background: 'var(--accent)', color: 'var(--on-accent)' } : {}}
+                  onClick={() => { setMins(m); setLeft(m * 60); }}>{m === 25 ? '25 min (minimum)' : m + ' min'}</button>
+              ))}
+            </div>
+          </div>
           <div className="field"><label>Phone parking</label>
             {['Phone on silent', 'Phone away, on charge', 'Water nearby', 'Task written above'].map((label, i) => (
               <label key={label} className="check"><input type="checkbox" checked={checks[i]} onChange={() => setChecks(checks.map((c, j) => j === i ? !c : c))} />{label}</label>
@@ -1195,7 +1204,7 @@ function LockIn({ s, up, lock, close, completeTask, catOf }) {
           <button className="primary black" disabled={!checks.every(Boolean) || !what.trim() || !why.trim()} onClick={() => setPhase('run')}>
             <Icon name="lock" size={20} />Lock In, Start the Timer
           </button>
-          <p className="sub" style={{ textAlign: 'center', marginTop: 12 }}>{totalMins} minutes. Phone away, only this task.</p>
+          <p className="sub" style={{ textAlign: 'center', marginTop: 12 }}>{mins} minutes. Phone away, only this task.</p>
         </div>
       </Sheet>
     );
