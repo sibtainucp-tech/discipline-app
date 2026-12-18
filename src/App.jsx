@@ -71,7 +71,7 @@ const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(
 const dstr = (d) => { const x = new Date(d); return x.getFullYear() + '-' + String(x.getMonth() + 1).padStart(2, '0') + '-' + String(x.getDate()).padStart(2, '0'); };
 const today = () => dstr(new Date());
 const addDays = (s, n) => { const d = new Date(s + 'T12:00:00'); d.setDate(d.getDate() + n); return dstr(d); };
-const fmtDate = (s) => new Date(s + 'T12:00:00').toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
+const fmtDate = (s) => new Date(s + 'T12:00:00').toLocaleDateString('en-GB', { weekday: 'short' }) + ' ' + Number(s.slice(8)) + ' ' + new Date(s + 'T12:00:00').toLocaleDateString('en-GB', { month: 'short' });
 const fmtTime = (hm) => { if (!hm) return ''; const [h, m] = hm.split(':').map(Number); const ap = h >= 12 ? 'PM' : 'AM'; return ((h + 11) % 12 + 1) + ':' + String(m).padStart(2, '0') + ' ' + ap; };
 const addMins = (hm, mins) => { const [h, m] = (hm || '20:00').split(':').map(Number); const tot = (h * 60 + m + mins) % 1440; return String(Math.floor(tot / 60)).padStart(2, '0') + ':' + String(tot % 60).padStart(2, '0'); };
 const rangeLabel = (start, mins) => start ? fmtTime(start) + ' to ' + fmtTime(addMins(start, mins || 0)) : '';
