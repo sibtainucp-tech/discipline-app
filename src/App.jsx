@@ -3,6 +3,21 @@ import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
 
 const KEY = 'discipline-app-v1';
+const APP_VERSION_CODE = 7;
+const APP_VERSION_NAME = '1.6';
+const UPDATE_URL = 'https://raw.githubusercontent.com/sibtainucp-tech/discipline-app/main/version.json';
+async function checkForUpdate() {
+  try {
+    const r = await fetch(UPDATE_URL + '?t=' + Date.now(), { cache: 'no-store' });
+    if (!r.ok) return null;
+    const v = await r.json();
+    return v && v.versionCode > APP_VERSION_CODE ? v : null;
+  } catch (e) { return null; }
+}
+function startUpdateDownload(v) {
+  if (window.AndroidBridge && window.AndroidBridge.downloadAndInstall) { window.AndroidBridge.downloadAndInstall(v.apkUrl); return; }
+  window.open(v.apkUrl, '_blank');
+}
 const COLORS = ['#c6e265', '#b7a6e8', '#f5c542', '#9fd8c9', '#f2b8c6', '#e3d97e', '#a7d7a0', '#c4b5fd', '#f0c8a8', '#a8c8e8'];
 const ICONS = ['book', 'briefcase', 'rocket', 'target', 'users', 'heart', 'spark', 'flag', 'pencil', 'dumbbell', 'star', 'zap'];
 const AREA_STYLE = {
@@ -82,7 +97,7 @@ function defaultState() {
     onboarded: false, name: '', roles: [], areas: [], subjects: [], focusStart: '20:00', focusEnd: '23:00', reward: '',
     categories: [], tasks: [], blocks: [], log: [], urges: [], reports: {}, notifications: [],
     settings: { intensity: 'Strict', quietStart: '23:30', quietEnd: '07:00', theme: 'system' },
-    points: 0, snoozes: {},
+    points: 0, snoozes: {}, activeTimer: null, activeUrge: null,
   };
 }
 function load() {
@@ -135,7 +150,10 @@ function isOverdue(task) {
   for (let d = start; d < today(); d = addDays(d, 1)) if (occursOn(task, d) && occStatus(task, d) === 'missed') return true;
   return false;
 }
-const prioPts = (t) => ({ Urgent: 60, High: 45, Medium: 30, Low: 15 }[t.priority] || 30) + Math.min(30, Math.round((t.effort || 30) / 3));
+const prioPts = (t) => ({ Urgent: 40, High: 32, Medium: 24, Low: 14 }[t.priority] || 24) + Math.min(12, Math.round((t.effort || 30) / 5));
+const blockPoints = (mins) => Math.max(10, Math.min(40, Math.round(10 + (mins || 25) * 0.4)));
+const reminderId = (taskId, date) => { let h = 7; const str = taskId + '|' + date; for (let i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) % 1900000000; return h + 1000; };
+const INTENSITY_GAP = { Gentle: 6 * 3600 * 1000, Strict: 2 * 3600 * 1000, Relentless: 30 * 60 * 1000 };
 // Blocks the old version auto-created. Only untouched (pending) ones count as starter quests.
 const STARTER_TITLES = ['Plan and Phone Parking', 'Social slot', 'Night report'];
 const isStarterBlock = (b) => b.status === 'pending' && (STARTER_TITLES.includes(b.title) || b.title.startsWith('Study: ') || / block$/.test(b.title));
@@ -171,10 +189,25 @@ async function scheduleNativeReminder(task) {
       if (!occursOn(task, d)) continue;
       const at = new Date(d + 'T' + (task.reminderLead === 'Morning of' ? '08:00' : task.reminderTime) + ':00');
       at.setMinutes(at.getMinutes() - lead);
-      if (at > new Date()) notes.push({ id: Math.floor(Math.random() * 2000000000), title: task.title, body: 'Due ' + fmtDate(d) + (task.priority === 'High' || task.priority === 'Urgent' ? '. High priority. No excuses.' : ''), schedule: { at } });
+      if (at > new Date()) notes.push({ id: reminderId(task.id, d), title: task.title, body: 'Due ' + fmtDate(d) + (task.priority === 'High' || task.priority === 'Urgent' ? '. High priority. No excuses.' : ''), schedule: { at } });
+    }
+    if (task.priority === 'High' || task.priority === 'Urgent') {
+      const gap = INTENSITY_GAP[task.intensity] || INTENSITY_GAP.Strict;
+      const extra = [];
+      notes.forEach((n) => { for (let k = 1; k <= 3; k++) extra.push({ ...n, id: n.id + k, body: n.body + ' Reminder ' + (k + 1) + '.', schedule: { at: new Date(n.schedule.at.getTime() + gap * k) } }); });
+      notes.push(...extra);
     }
     if (notes.length && window.AndroidBridge) notes.forEach((n) => window.AndroidBridge.schedule(n.id, n.title, n.body, n.schedule.at.getTime()));
     else if (notes.length) await LocalNotifications.schedule({ notifications: notes });
+  } catch (e) { /* ignore */ }
+}
+
+async function cancelNativeReminders(task) {
+  try {
+    const ids = [];
+    for (let i = -1; i < 15; i++) { const base = reminderId(task.id, addDays(today(), i)); ids.push(base, base + 1, base + 2, base + 3); }
+    if (window.AndroidBridge && window.AndroidBridge.cancel) ids.forEach((id) => window.AndroidBridge.cancel(id));
+    else if (Capacitor.isNativePlatform()) await LocalNotifications.cancel({ notifications: ids.map((id) => ({ id })) });
   } catch (e) { /* ignore */ }
 }
 
@@ -188,7 +221,11 @@ export default function App() {
   const [catId, setCatId] = useState(null);
   const [lock, setLock] = useState(null); // {kind:'block'|'task', id, date}
   const [urgeOpen, setUrgeOpen] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState(null);
+  const [updateDismissed, setUpdateDismissed] = useState(false);
+  useEffect(() => { checkForUpdate().then((v) => { if (v) setUpdateInfo(v); }); }, []);
   const first = useRef(true);
+  useEffect(() => { if (s.activeTimer && !lock) setLock(s.activeTimer); if (s.activeUrge && !urgeOpen) setUrgeOpen(true); }, []);
 
   useEffect(() => { try { localStorage.setItem(KEY, JSON.stringify(s)); } catch (e) { /* storage unavailable, keep running */ } }, [s]);
   useEffect(() => {
@@ -214,7 +251,7 @@ export default function App() {
       if (occursOn(task, t) && occStatus(task, t) === 'pending') push('due-' + task.id + t, 'Due today: ' + task.title, (task.priority || 'Medium') + ' priority. Lock in and clear it.', task.id);
       const tm = addDays(t, 1);
       if (occursOn(task, tm) && occStatus(task, tm) === 'pending') push('tmr-' + task.id + t, 'Due tomorrow: ' + task.title, 'Start today and tomorrow gets easy.', task.id);
-      if (isOverdue(task)) push('over-' + task.id + t, 'Overdue: ' + task.title, 'This is still open. Start it now or snooze with a reason.', task.id);
+      if (isOverdue(task)) push('over-' + task.id + t + ((task.priority === 'High' || task.priority === 'Urgent') ? '-' + Math.floor(Date.now() / (INTENSITY_GAP[s.settings.intensity] || INTENSITY_GAP.Strict)) : ''), 'Overdue: ' + task.title, 'This is still open. Start it now or snooze with a reason.', task.id);
     });
     const todays = s.blocks.filter((b) => b.date === t);
     const focusDone = todays.filter((b) => b.type === 'focus').every((b) => b.status === 'done');
@@ -249,25 +286,27 @@ export default function App() {
   const unread = s.notifications.filter((x) => !x.read).length;
   const escalated = s.tasks.filter((task) => (task.priority === 'High' || task.priority === 'Urgent') && (isOverdue(task) || (occursOn(task, t) && occStatus(task, t) === 'pending')) && !(s.snoozes[task.id] > Date.now()));
 
-  const completeTask = (task, date) => up((n) => {
+  const [snoozeTarget, setSnoozeTarget] = useState(null);
+  const completeTask = (task, date) => { cancelNativeReminders(task); up((n) => {
     const x = n.tasks.find((y) => y.id === task.id); if (!x) return;
     x.occurrences = x.occurrences || {};
     if (x.occurrences[date] && x.occurrences[date].status === 'done') return;
     x.occurrences[date] = { status: 'done', at: Date.now() };
     const pts = prioPts(x); n.points += pts;
     n.log.push({ id: uid(), date: t, text: 'Completed ' + x.title, points: pts });
-  });
-  const snoozeTask = (task) => {
-    const reason = window.prompt('Snooze "' + task.title + '" for 2 hours. Why?');
-    if (!reason) return;
-    up((n) => { n.snoozes[task.id] = Date.now() + 2 * 3600 * 1000; n.log.push({ id: uid(), date: t, text: 'Snoozed ' + task.title + ': ' + reason, points: 0 }); });
+  }); };
+  const snoozeTask = (task) => setSnoozeTarget(task);
+  const applySnooze = (until, label, reason) => {
+    if (!snoozeTarget) return;
+    up((n) => { n.snoozes[snoozeTarget.id] = until; n.log.push({ id: uid(), date: t, text: 'Snoozed ' + snoozeTarget.title + ' to ' + label + (reason ? ': ' + reason : ''), points: 0 }); });
+    setSnoozeTarget(null);
   };
 
   const completeBlock = (b) => up((n) => { const x = n.blocks.find((y) => y.id === b.id); if (!x || x.status === 'done') return; x.status = 'done'; n.points += x.points || 0; n.log.push({ id: uid(), date: t, text: 'Completed ' + x.title, points: x.points || 0 }); });
   const skipBlock = (b) => up((n) => { const x = n.blocks.find((y) => y.id === b.id); if (x) x.status = 'skipped'; });
   const starterBlocks = s.blocks.filter(isStarterBlock);
   const deleteBlock = (b) => { if (window.confirm('Delete "' + b.title + '"?')) up((n) => { n.blocks = n.blocks.filter((x) => x.id !== b.id); }); };
-  const deleteTask = (task) => { if (window.confirm('Delete "' + task.title + '"?')) up((n) => { n.tasks = n.tasks.filter((x) => x.id !== task.id); }); };
+  const deleteTask = (task) => { if (window.confirm('Delete "' + task.title + '"?')) { cancelNativeReminders(task); up((n) => { n.tasks = n.tasks.filter((x) => x.id !== task.id); }); } };
   const removeStarters = () => up((n) => { n.blocks = n.blocks.filter((b) => !isStarterBlock(b)); n.starterCleanupDismissed = true; });
 
   if (!s.onboarded) return <Onboarding onDone={(data) => up((n) => { Object.assign(n, data); n.onboarded = true; })} />;
@@ -321,6 +360,17 @@ export default function App() {
     <div className="app">
       {view === 'today' && (
         <div className="screen">
+          {updateInfo && !updateDismissed && (
+            <div className="banner cardin" style={{ background: 'var(--olive, #39442f)' }}>
+              <div className="beyebrow"><Icon name="arrow" size={16} />Update available · v{updateInfo.versionName}</div>
+              <h3>Questbound {updateInfo.versionName} is ready</h3>
+              <p>{updateInfo.notes || 'A newer version is available.'} Android will ask you to confirm the install, that one tap is required.</p>
+              <div className="acts">
+                <button style={{ background: 'var(--lime)', color: '#14181a' }} onClick={() => startUpdateDownload(updateInfo)}><Icon name="arrow" size={16} />Update now</button>
+                <button style={{ background: 'rgba(255,255,255,.2)', color: '#fff' }} onClick={() => setUpdateDismissed(true)}>Later</button>
+              </div>
+            </div>
+          )}
           {escalated.length > 0 && (
             <div className="banner cardin">
               <div className="beyebrow"><Icon name="alert" size={16} />{escalated[0].priority} priority{isOverdue(escalated[0]) ? ' · Overdue' : ''}{escalated.length > 1 && <span style={{ background: 'rgba(255,255,255,.25)', borderRadius: 999, padding: '2px 8px', letterSpacing: 0 }}>+{escalated.length - 1} more</span>}</div>
@@ -494,7 +544,8 @@ export default function App() {
       {sheet === 'rewards' && <Rewards s={s} up={up} streak={streak} score={score} close={() => setSheet(null)} />}
       {sheet === 'records' && <Records s={s} close={() => setSheet(null)} />}
       {sheet === 'settings' && <Settings s={s} up={up} close={() => setSheet(null)} />}
-      {urgeOpen && <UrgeFlow up={up} close={() => setUrgeOpen(false)} />}
+      {snoozeTarget && <SnoozeSheet task={snoozeTarget} close={() => setSnoozeTarget(null)} apply={applySnooze} intensity={s.settings.intensity} />}
+      {urgeOpen && <UrgeFlow s={s} up={up} close={() => setUrgeOpen(false)} />}
       {lock && <LockIn s={s} up={up} lock={lock} close={() => setLock(null)} completeTask={completeTask} catOf={catOf} />}
     </div>
   );
@@ -538,22 +589,36 @@ function Page({ title, close, children }) {
   );
 }
 
-function UrgeFlow({ up, close }) {
-  const [left, setLeft] = useState(600);
+function UrgeFlow({ s, up, close }) {
+  const savedUrge = s && s.activeUrge;
+  const [urgeId] = useState(() => (savedUrge && savedUrge.id) || uid());
+  const [endAt] = useState(() => (savedUrge && savedUrge.endAt) || Date.now() + 600000);
+  const [left, setLeft] = useState(() => Math.max(0, Math.round((endAt - Date.now()) / 1000)));
   const [what, setWhat] = useState('');
   const [phase, setPhase] = useState('wait'); // wait | resisted | gavein
   const [reason, setReason] = useState('');
   useEffect(() => {
+    // Log immediately on open, so closing never loses the record. Outcome updates later.
+    up((n) => {
+      if (!n.urges.some((u) => u.id === urgeId)) n.urges.push({ id: urgeId, date: today(), text: 'Unspecified', at: Date.now(), resisted: null });
+      n.activeUrge = { id: urgeId, endAt };
+    });
+  }, []);
+  useEffect(() => {
     if (phase !== 'wait') return;
-    const iv = setInterval(() => setLeft((v) => Math.max(0, v - 1)), 1000);
+    const tick = () => setLeft(Math.max(0, Math.round((endAt - Date.now()) / 1000)));
+    tick();
+    const iv = setInterval(tick, 1000);
     return () => clearInterval(iv);
-  }, [phase]);
+  }, [phase, endAt]);
   const mm = String(Math.floor(left / 60)).padStart(2, '0');
   const ss = String(left % 60).padStart(2, '0');
   const C = 2 * Math.PI * 106;
   const resist = () => {
     up((n) => {
-      n.urges.push({ id: uid(), date: today(), text: what.trim() || 'Unspecified', at: Date.now(), resisted: true });
+      const u = n.urges.find((x) => x.id === urgeId);
+      if (u) { u.text = what.trim() || u.text; u.resisted = true; } else n.urges.push({ id: urgeId, date: today(), text: what.trim() || 'Unspecified', at: Date.now(), resisted: true });
+      n.activeUrge = null;
       n.points += 5;
       n.log.push({ id: uid(), date: today(), text: 'Resisted urge' + (what.trim() ? ': ' + what.trim() : ''), points: 5 });
     });
@@ -561,7 +626,9 @@ function UrgeFlow({ up, close }) {
   };
   const giveIn = () => {
     up((n) => {
-      n.urges.push({ id: uid(), date: today(), text: what.trim() || 'Unspecified', at: Date.now(), resisted: false, reason: reason.trim() });
+      const u = n.urges.find((x) => x.id === urgeId);
+      if (u) { u.text = what.trim() || u.text; u.resisted = false; u.reason = reason.trim(); } else n.urges.push({ id: urgeId, date: today(), text: what.trim() || 'Unspecified', at: Date.now(), resisted: false, reason: reason.trim() });
+      n.activeUrge = null;
       n.log.push({ id: uid(), date: today(), text: 'Gave in to urge' + (reason.trim() ? ': ' + reason.trim() : ''), points: 0 });
     });
     setPhase('gavein');
@@ -591,7 +658,7 @@ function UrgeFlow({ up, close }) {
               <input type="text" placeholder="Reason if you give in (optional)" value={reason} onChange={(e) => setReason(e.target.value)} />
             </div>
             <button className="ghostbtn" style={{ justifyContent: 'center', width: '100%', background: 'transparent', borderColor: 'rgba(255,255,255,.35)', color: 'rgba(255,255,255,.85)', padding: 12 }} onClick={giveIn}>I gave in</button>
-            <button className="ghost" style={{ color: 'rgba(255,255,255,.6)', marginTop: 8 }} onClick={close}>Close, keep waiting</button>
+            <button className="ghost" style={{ color: 'rgba(255,255,255,.6)', marginTop: 8 }} onClick={() => { up((n) => { n.activeUrge = null; const u = n.urges.find((x) => x.id === urgeId); if (u && what.trim()) u.text = what.trim(); }); close(); }}>Close (urge already logged)</button>
           </div>
         </>)}
         {phase === 'resisted' && (<>
@@ -691,23 +758,50 @@ function Onboarding({ onDone }) {
 
 function Deadlines({ s, catOf, setLock, onAll }) {
   const t = today();
-  const items = s.tasks.map((task) => ({ task, due: nextDue(task) })).filter((x) => x.due && x.due <= addDays(t, 7)).sort((a, b) => a.due < b.due ? -1 : 1);
-  if (!items.length) return null;
-  const overdueCount = items.filter((x) => x.due < t).length;
+  const items = s.tasks.filter((task) => task.type !== 'Habit' && !task.paused && !task.ended).map((task) => {
+    const doneToday = occursOn(task, t) && occStatus(task, t) === 'done';
+    let due = nextDue(task);
+    if (isOverdue(task)) { const start = task.startDate || task.deadline; for (let d = start; d < t; d = addDays(d, 1)) if (occursOn(task, d) && occStatus(task, d) === 'missed') { due = d; break; } }
+    return { task, due, doneToday };
+  }).filter((x) => x.due && x.due <= addDays(t, 7));
+  // Pending and overdue first. Recurring tasks already done today sink to the bottom.
+  items.sort((a, b) => (a.doneToday - b.doneToday) || (a.due < b.due ? -1 : a.due > b.due ? 1 : 0));
+  const pending = items.filter((x) => !x.doneToday);
+  const shown = pending.length ? pending.slice(0, 3) : [];
+  if (!shown.length) return null;
+  const overdueCount = pending.filter((x) => x.due < t).length;
   return (
     <div className="card">
       <div className="toprow"><h2>Deadlines First</h2><button className="minpill" style={{ background: 'var(--surface-alt)' }} onClick={onAll}>All tasks</button></div>
       {overdueCount > 0 && <p style={{ color: 'var(--coral)', fontSize: 14, fontWeight: 600, margin: '8px 0 0' }}>{overdueCount} overdue. Clear one now and the day gets lighter.</p>}
-      {items.slice(0, 3).map(({ task, due }) => (
+      {shown.map(({ task, due }) => (
         <div key={task.id} className="dlrow">
           <span className="cbar" style={{ background: catColor(catOf(task.categoryId)) }} />
           <span className="grow"><div className="t">{task.title}</div>
-            <div className={'c' + (due <= t ? ' hot' : '')}>{due < t ? 'Overdue · ' + fmtDate(due) : due === t ? 'Due today' : 'Due ' + fmtDate(due)}</div></span>
-          <button className="workpill" onClick={() => setLock({ kind: 'task', id: task.id, date: t })}><Icon name="lock" size={15} />Work</button>
+            <div className={'c' + (due <= t ? ' hot' : '')}>{due < t ? 'Overdue · ' + fmtDate(due) : due === t ? 'Due today' : due === addDays(t, 1) ? 'Due tomorrow · ' + fmtDate(due) : 'Due ' + fmtDate(due)}</div></span>
+          <button className="workpill" onClick={() => setLock({ kind: 'task', id: task.id, date: due < t ? t : due })}><Icon name="lock" size={15} />Work</button>
         </div>
       ))}
-      {items.length > 3 && <button className="ghost" style={{ color: 'var(--dim)', fontWeight: 800 }} onClick={onAll}>+{items.length - 3} more due soon</button>}
+      {pending.length > 3 && <button className="ghost" style={{ color: 'var(--dim)', fontWeight: 800 }} onClick={onAll}>+{pending.length - 3} more due soon</button>}
     </div>
+  );
+}
+
+function SnoozeSheet({ task, close, apply, intensity }) {
+  const [reason, setReason] = useState('');
+  const tomorrow = new Date(); tomorrow.setDate(tomorrow.getDate() + 1);
+  const tomorrowMorning = new Date(tomorrow); tomorrowMorning.setHours(8, 0, 0, 0);
+  const gapH = (INTENSITY_GAP[intensity] || INTENSITY_GAP.Strict) / 3600000;
+  return (
+    <Sheet title={'Snooze: ' + task.title} close={close}>
+      <p className="sub" style={{ marginTop: 0 }}>It comes back when the snooze ends. A reason is optional.</p>
+      <div className="field" style={{ marginTop: 14 }}><label>Why? (optional)</label><input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Honest reason" /></div>
+      <div style={{ display: 'grid', gap: 10 }}>
+        <button className="primary black" style={{ marginTop: 0 }} onClick={() => apply(tomorrowMorning.getTime(), 'tomorrow morning', reason.trim())}>Snooze to tomorrow morning</button>
+        <button className="ghostbtn" style={{ justifyContent: 'center', padding: 13 }} onClick={() => apply(tomorrow.getTime(), 'tomorrow, same time', reason.trim())}>Tomorrow, same time</button>
+        <button className="ghostbtn" style={{ justifyContent: 'center', padding: 13 }} onClick={() => apply(Date.now() + (INTENSITY_GAP[intensity] || INTENSITY_GAP.Strict), 'in ' + gapH + ' hours', reason.trim())}>Just {gapH} hours ({intensity})</button>
+      </div>
+    </Sheet>
   );
 }
 
@@ -725,7 +819,7 @@ function CountsHabits({ s, up }) {
       </button>
       {open && <div className="body">{habits.map((h) => (
         <div key={h.id} className="dlrow" style={{ marginTop: 8 }}>
-          <span className="grow"><div className="t">{h.title}</div><div className="c">{(h.counts || {})[t] || 0}/{h.target || 1} today</div></span>
+          <span className="grow"><div className="t">{h.title}</div><div className="c">{(h.counts || {})[t] || 0}/{h.target || 1}{h.unit ? ' ' + h.unit : ''} today</div></span>
           <button className="workpill" onClick={() => up((n) => { const x = n.tasks.find((y) => y.id === h.id); x.counts = x.counts || {}; x.counts[t] = (x.counts[t] || 0) + 1; if (x.counts[t] >= (x.target || 1) && occStatus(x, t) !== 'done') { x.occurrences = x.occurrences || {}; x.occurrences[t] = { status: 'done', at: Date.now() }; n.points += 15; n.log.push({ id: uid(), date: t, text: 'Habit done: ' + x.title, points: 15 }); } })}>+1</button>
         </div>
       ))}</div>}
@@ -790,6 +884,7 @@ function TaskCard({ task, s, up, catOf, setSheet, setEditTask, completeTask, set
         {overdue ? <span className="tag hot">Overdue</span> : due === t ? <span className="tag amber">Due today</span> : due ? <span className="tag">{fmtDate(due)}</span> : <span className="tag">Completed</span>}
         {task.priority === 'Urgent' ? <span className="tag hot">Urgent</span> : task.priority === 'High' ? <span className="tag amber">High</span> : <span className="tag">{task.priority || 'Medium'}</span>}
         <span className="tag"><Icon name="clock" size={13} />{task.effort || 30} min</span>
+        {due && !doneToday && <span className="tag">{due < t ? Math.round((new Date(t) - new Date(due)) / 86400000) + 'd overdue' : due === t ? 'Ends today' : Math.round((new Date(due) - new Date(t)) / 86400000) + 'd left'}</span>}
         <span className="tag" style={{ background: 'rgba(183,166,232,.5)' }}><Icon name="spark" size={13} />+{prioPts(task)} pts</span>
         {task.paused && <span className="tag">Paused</span>}
       </div>
@@ -799,7 +894,7 @@ function TaskCard({ task, s, up, catOf, setSheet, setEditTask, completeTask, set
         <button className="blackpill" onClick={() => setLock({ kind: 'task', id: task.id, date: t })}><Icon name="lock" size={18} />Work On It</button>
         {!doneToday && <button className="ghostbtn" onClick={() => completeTask(task, occursOn(task, t) ? t : due)}><Icon name="check" size={18} />Complete</button>}
         <button className="iconmini" aria-label="Edit" onClick={() => { setEditTask(task); setSheet('task'); }}><Icon name="pencil" size={15} /></button>
-        <button className="iconmini danger" aria-label="Delete" onClick={() => { if (window.confirm('Delete "' + task.title + '"?')) up((n) => { n.tasks = n.tasks.filter((y) => y.id !== task.id); }); }}><Icon name="trash" size={15} /></button>
+        <button className="iconmini danger" aria-label="Delete" onClick={() => { if (window.confirm('Delete "' + task.title + '"?')) { cancelNativeReminders(task); up((n) => { n.tasks = n.tasks.filter((y) => y.id !== task.id); }); } }}><Icon name="trash" size={15} /></button>
       </div>
     </div>
   );
@@ -812,6 +907,7 @@ function TasksView({ s, up, catOf, setSheet, setEditTask, setEditCat, setCatId, 
     + s.tasks.filter((x) => x.categoryId === cat.id && Object.entries(x.occurrences || {}).some(([d, o]) => d >= addDays(t, -6) && o.status === 'done')).length;
   const groups = [['Overdue', (x) => isOverdue(x)], ['Today', (x) => occursOn(x, t) && occStatus(x, t) === 'pending'], ['Tomorrow', (x) => nextDue(x) === addDays(t, 1)], ['This Week', (x) => { const d = nextDue(x); return d && d > addDays(t, 1) && d <= addDays(t, 7); }], ['Later', (x) => { const d = nextDue(x); return d && d > addDays(t, 7); }], ['Paused Series', (x) => x.paused], ['Completed', (x) => !nextDue(x) && !x.paused]];
   const overdueN = s.tasks.filter((x) => x.type !== 'Habit' && isOverdue(x)).length;
+  const [typeFilter, setTypeFilter] = useState('All');
   return (
     <div className="screen">
       <h1 className="big">Tasks</h1>
@@ -834,8 +930,9 @@ function TasksView({ s, up, catOf, setSheet, setEditTask, setEditCat, setCatId, 
         </button>
       </div>
       <button className="primary black" style={{ marginTop: 16 }} onClick={() => { setEditTask(null); setSheet('task'); }}><Icon name="plus" size={20} />Quick Add Task</button>
+      <div className="chips" style={{ marginTop: 14 }}>{['All', ...TYPES].map((x) => <button key={x} className={'chip' + (typeFilter === x ? ' on' : '')} onClick={() => setTypeFilter(x)}>{x}</button>)}</div>
       {groups.map(([label, fn]) => {
-        const items = s.tasks.filter((x) => x.type !== 'Habit' && fn(x));
+        const items = s.tasks.filter((x) => x.type !== 'Habit' && (typeFilter === 'All' || x.type === typeFilter) && fn(x));
         if (!items.length) return null;
         return (<div key={label}><div className="sectionhead"><h2>{label} <span style={{ color: 'var(--dim)', fontSize: 16 }}>{items.length}</span></h2></div>
           {items.map((task) => <TaskCard key={task.id} task={task} s={s} up={up} catOf={catOf} setSheet={setSheet} setEditTask={setEditTask} completeTask={completeTask} setLock={setLock} />)}
@@ -932,7 +1029,8 @@ function TaskForm({ s, up, task, close }) {
       if (task) { const x = n.tasks.find((y) => y.id === task.id); Object.assign(x, data); }
       else n.tasks.push({ id: uid(), occurrences: {}, counts: {}, paused: false, ended: false, ...data });
     });
-    scheduleNativeReminder({ ...data, occurrences: {} });
+    if (task) cancelNativeReminders(task);
+    scheduleNativeReminder({ ...data, id: task ? task.id : 'new', intensity: s.settings.intensity, occurrences: {} });
     close();
   };
   return (
@@ -962,11 +1060,11 @@ function TaskForm({ s, up, task, close }) {
       <button className="primary" disabled={!f.title.trim()} onClick={save}>{task ? 'Save changes' : 'Add task'}</button>
       {task && task.repeat !== 'One time' && (
         <div className="flex" style={{ marginTop: 12 }}>
-          <button className="smallbtn alt" onClick={() => { up((n) => { const x = n.tasks.find((y) => y.id === task.id); x.paused = !x.paused; }); close(); }}>{task.paused ? 'Resume series' : 'Pause series'}</button>
-          <button className="smallbtn alt danger" onClick={() => { up((n) => { const x = n.tasks.find((y) => y.id === task.id); x.ended = true; }); close(); }}>End series</button>
+          <button className="smallbtn alt" onClick={() => { if (!task.paused) cancelNativeReminders(task); up((n) => { const x = n.tasks.find((y) => y.id === task.id); x.paused = !x.paused; }); close(); }}>{task.paused ? 'Resume series' : 'Pause series'}</button>
+          <button className="smallbtn alt danger" onClick={() => { cancelNativeReminders(task); up((n) => { const x = n.tasks.find((y) => y.id === task.id); x.ended = true; }); close(); }}>End series</button>
         </div>
       )}
-      {task && <button className="ghost danger" onClick={() => { if (window.confirm('Delete this task?')) { up((n) => { n.tasks = n.tasks.filter((y) => y.id !== task.id); }); close(); } }}>Delete task</button>}
+      {task && <button className="ghost danger" onClick={() => { if (window.confirm('Delete this task?')) { cancelNativeReminders(task); up((n) => { n.tasks = n.tasks.filter((y) => y.id !== task.id); }); close(); } }}>Delete task</button>}
     </Sheet>
   );
 }
@@ -981,21 +1079,22 @@ function BlockForm({ s, up, block, close }) {
         <div className="field grow"><label>Category</label><select value={cat} onChange={(e) => setCat(e.target.value)}>{s.categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></div>
         <div className="field grow"><label>Start time</label><input type="time" value={start} onChange={(e) => setStart(e.target.value)} /></div>
       </div>
-      <button className="primary" disabled={!title.trim()} onClick={() => { up((n) => { if (block) { const b = n.blocks.find((x) => x.id === block.id); if (b) Object.assign(b, { title: title.trim(), categoryId: cat, minutes: mins, points: Math.round(mins), startTime: start }); } else n.blocks.push({ id: uid(), date: today(), title: title.trim(), categoryId: cat, minutes: mins, type: 'focus', points: Math.round(mins), status: 'pending', startTime: start }); }); close(); }}>{block ? 'Save changes' : "Add to today's path"}</button>
+      <button className="primary" disabled={!title.trim()} onClick={() => { up((n) => { if (block) { const b = n.blocks.find((x) => x.id === block.id); if (b) Object.assign(b, { title: title.trim(), categoryId: cat, minutes: mins, points: blockPoints(mins), startTime: start }); } else n.blocks.push({ id: uid(), date: today(), title: title.trim(), categoryId: cat, minutes: mins, type: 'focus', points: blockPoints(mins), status: 'pending', startTime: start }); }); close(); }}>{block ? 'Save changes' : "Add to today's path"}</button>
       {block && <button className="ghost danger" onClick={() => { if (window.confirm('Delete "' + block.title + '"?')) { up((n) => { n.blocks = n.blocks.filter((x) => x.id !== block.id); }); close(); } }}>Delete this quest</button>}
     </Sheet>
   );
 }
 function HabitForm({ s, up, close }) {
-  const [title, setTitle] = useState(''); const [target, setTarget] = useState(1); const [cat, setCat] = useState((s.categories[0] || {}).id || '');
+  const [title, setTitle] = useState(''); const [target, setTarget] = useState(1); const [unit, setUnit] = useState(''); const [cat, setCat] = useState((s.categories[0] || {}).id || '');
   return (
     <Sheet title="Habit" close={close}>
       <div className="field"><label>Habit</label><input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="For example: Glasses of water" /></div>
       <div className="flex">
         <div className="field grow"><label>Daily target</label><input type="number" min="1" value={target} onChange={(e) => setTarget(Number(e.target.value))} /></div>
+        <div className="field grow"><label>Unit (optional)</label><input value={unit} onChange={(e) => setUnit(e.target.value)} placeholder="pages, glasses, reps" /></div>
         <div className="field grow"><label>Category</label><select value={cat} onChange={(e) => setCat(e.target.value)}>{s.categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></div>
       </div>
-      <button className="primary" disabled={!title.trim()} onClick={() => { up((n) => n.tasks.push({ id: uid(), title: title.trim(), type: 'Habit', target, categoryId: cat, priority: 'Medium', effort: 10, repeat: 'Daily', startDate: today(), deadline: today(), reminderTime: '20:00', reminderLead: 'At time', occurrences: {}, counts: {} })); close(); }}>Add habit</button>
+      <button className="primary" disabled={!title.trim()} onClick={() => { up((n) => n.tasks.push({ id: uid(), title: title.trim(), type: 'Habit', target, unit: unit.trim(), categoryId: cat, priority: 'Medium', effort: 10, repeat: 'Daily', startDate: today(), deadline: today(), reminderTime: '20:00', reminderLead: 'At time', occurrences: {}, counts: {} })); close(); }}>Add habit</button>
     </Sheet>
   );
 }
@@ -1288,6 +1387,8 @@ function Settings({ s, up, close }) {
     return typeof Notification !== 'undefined' ? Notification.permission : 'unsupported';
   });
   const [testSent, setTestSent] = useState(false);
+  const [updateMsg, setUpdateMsg] = useState('');
+  const [settingsUpdate, setSettingsUpdate] = useState(null);
   return (
     <Page title="Settings" close={close}>
       <div className="field"><label>Appearance</label>
@@ -1321,6 +1422,14 @@ function Settings({ s, up, close }) {
       <div className="field"><label>Profile</label>
         <p className="sub">{s.name || 'No name'} · {(s.roles || []).join(', ')} · Focus {fmtTime(s.focusStart)} to {fmtTime(s.focusEnd)}</p>
       </div>
+      <div className="field"><label>App updates</label>
+        <p className="sub">Questbound v{APP_VERSION_NAME}. Updates download inside the app, Android then asks for one tap to confirm the install. Silent install is not allowed for apps outside the Play Store.</p>
+        <div className="flex" style={{ marginTop: 10, flexWrap: 'wrap' }}>
+          <button className="smallbtn" onClick={async () => { setUpdateMsg('Checking...'); const v = await checkForUpdate(); if (v) { setSettingsUpdate(v); setUpdateMsg('Update available: v' + v.versionName + '. ' + (v.notes || '')); } else setUpdateMsg('You are on the latest version.'); }}>Check for updates</button>
+          {settingsUpdate && <button className="smallbtn alt" onClick={() => startUpdateDownload(settingsUpdate)}>Download and install v{settingsUpdate.versionName}</button>}
+        </div>
+        {updateMsg && <p className="sub" style={{ marginTop: 8 }}>{updateMsg}</p>}
+      </div>
       <div className="field"><label>Starter quests</label>
         <p className="sub">Remove pre-added quests from the old version. Your own tasks, points and streak stay untouched.</p>
         <button className="smallbtn" style={{ marginTop: 10 }} onClick={() => up((n) => { n.blocks = n.blocks.filter((b) => !isStarterBlock(b)); n.starterCleanupDismissed = true; })}>Remove starter quests</button>
@@ -1333,23 +1442,34 @@ function Settings({ s, up, close }) {
 function LockIn({ s, up, lock, close, completeTask, catOf }) {
   const item = lock.kind === 'block' ? s.blocks.find((b) => b.id === lock.id) : s.tasks.find((x) => x.id === lock.id);
   const totalMins = lock.kind === 'block' ? (item ? item.minutes : 25) : Math.min(90, Math.max(10, item ? item.effort || 25 : 25));
-  const [phase, setPhase] = useState('setup');
+  const resumed = lock.endAt ? lock : null;
+  const [phase, setPhase] = useState(resumed ? (resumed.endAt > Date.now() ? 'run' : 'done') : 'setup');
   const [checks, setChecks] = useState([false, false, false, false]);
-  const [what, setWhat] = useState(item ? item.title : ''); const [why, setWhy] = useState('');
-  const [mins, setMins] = useState(totalMins);
-  const [left, setLeft] = useState(totalMins * 60);
+  const [what, setWhat] = useState(resumed && resumed.what ? resumed.what : item ? item.title : ''); const [why, setWhy] = useState(resumed && resumed.why ? resumed.why : '');
+  const [mins, setMins] = useState(resumed && resumed.mins ? resumed.mins : totalMins);
+  const [endAt, setEndAt] = useState(resumed ? resumed.endAt : null);
+  const [left, setLeft] = useState(resumed ? Math.max(0, Math.round((resumed.endAt - Date.now()) / 1000)) : totalMins * 60);
   const [reason, setReason] = useState(''); const [reflect, setReflect] = useState('');
   useEffect(() => {
-    if (phase !== 'run') return;
-    const iv = setInterval(() => setLeft((v) => { if (v <= 1) { clearInterval(iv); setPhase('done'); return 0; } return v - 1; }), 1000);
+    if (phase !== 'run' || !endAt) return;
+    const tick = () => { const v = Math.max(0, Math.round((endAt - Date.now()) / 1000)); setLeft(v); if (v <= 0) setPhase('done'); };
+    tick();
+    const iv = setInterval(tick, 1000);
     return () => clearInterval(iv);
-  }, [phase]);
+  }, [phase, endAt]);
+  const startTimer = () => {
+    const end = Date.now() + mins * 60000;
+    setEndAt(end); setLeft(mins * 60);
+    up((n) => { n.activeTimer = { kind: lock.kind, id: lock.id, date: lock.date, what, why, mins, endAt: end }; });
+    setPhase('run');
+  };
   if (!item) return null;
   const cat = catOf(item.categoryId);
   const mm = String(Math.floor(left / 60)).padStart(2, '0'); const ss = String(left % 60).padStart(2, '0');
   const frac = mins ? left / (mins * 60) : 0;
   const C = 2 * Math.PI * 106;
   const finish = (ok) => {
+    up((n) => { n.activeTimer = null; });
     if (lock.kind === 'block') {
       up((n) => {
         const b = n.blocks.find((x) => x.id === lock.id); if (!b) return;
@@ -1381,7 +1501,7 @@ function LockIn({ s, up, lock, close, completeTask, catOf }) {
               <label key={label} className="check"><input type="checkbox" checked={checks[i]} onChange={() => setChecks(checks.map((c, j) => j === i ? !c : c))} />{label}</label>
             ))}
           </div>
-          <button className="primary black" onClick={() => setPhase('run')}>
+          <button className="primary black" onClick={startTimer}>
             <Icon name="lock" size={20} />Lock In, Start the Timer
           </button>
           <p className="sub" style={{ textAlign: 'center', marginTop: 12 }}>{mins} minutes. Phone away, only this task.</p>
