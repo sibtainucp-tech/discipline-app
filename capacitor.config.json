@@ -1,0 +1,8 @@
+{
+  "appId": "com.baltivia.disciplineapp",
+  "appName": "Questbound",
+  "webDir": "dist",
+  "plugins": {
+    "LocalNotifications": { "smallIcon": "ic_stat_icon_config_sample", "iconColor": "#B7E332" }
+  }
+}
