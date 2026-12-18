@@ -266,3 +266,9 @@ h2{font-size:20px;margin:22px 0 12px;font-weight:900}
 .tlpill .trange{text-transform:none;letter-spacing:0}
 :root[data-theme="dark"]{--accent:#a8cc4a;--on-accent:#14181a}
 @media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+.subjectrow{display:flex;align-items:center;gap:12px;width:100%;text-align:left;border:0;background:var(--surface-alt);border-radius:22px;padding:12px;margin-top:10px;color:var(--text)}
+.subjectrow .t{display:block;font-weight:800}
+.subjectrow .c{display:block;font-size:12px;font-weight:700;color:var(--dim)}
+.subjectedit{background:var(--surface-alt);border-radius:22px;padding:12px;margin-top:10px}
+.subjectedit>input{width:100%;border:1px solid transparent;background:var(--surface);border-radius:14px;padding:12px 14px;font-weight:700}
+.subjectedit input[type=date]{border:1px solid transparent;background:var(--surface);border-radius:999px;padding:10px 14px;font-weight:600}
