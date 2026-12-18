@@ -220,3 +220,7 @@ h2{font-size:20px;margin:22px 0 12px;font-weight:900}
 .scorebars .sd{font-size:10px;font-weight:700;color:var(--dim);margin-top:4px}
 .tlpill .grow{min-width:0}
 .lockin.topo{background-size:520px 300px;background-repeat:repeat}
+.page{position:fixed;inset:0;z-index:65;background:var(--bg);overflow:auto;animation:screenin .28s ease}
+.pageinner{max-width:672px;margin:0 auto;padding:calc(16px + env(safe-area-inset-top)) 16px calc(40px + env(safe-area-inset-bottom))}
+.pagehead{display:flex;align-items:center;gap:12px;margin-bottom:18px}
+.pagehead h1{font-size:28px;margin:0}
