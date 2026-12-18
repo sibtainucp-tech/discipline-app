@@ -1,6 +1,6 @@
 {
-  "versionCode": 9,
-  "versionName": "1.8",
+  "versionCode": 10,
+  "versionName": "1.9",
   "apkUrl": "https://github.com/sibtainucp-tech/discipline-app/releases/latest/download/questbound.apk",
-  "notes": "Your subjects now work: study quests, weak subject suggestions, quiz deadlines"
+  "notes": "Fixes update loop and disappearing subjects"
 }
