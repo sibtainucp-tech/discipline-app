@@ -29,6 +29,7 @@ const PATHS = {
   check: <path d="M4 12.5 9.5 18 20 6.5" />,
   flame: <path d="M12 3c1 3-2 4.5-2 7a2 2 0 0 0 4 0c0-1-.5-1.8-.5-1.8S17 10 17 14a5 5 0 0 1-10 0c0-5 4-7 5-11z" />,
   arrow: <path d="M7 17 17 7M9 7h8v8" />,
+  arrowl: <path d="M20 12H5M11 6l-6 6 6 6" />,
   arrowr: <path d="M4 12h15M13 6l6 6-6 6" />,
   clock: <><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>,
   lock: <><rect x="5" y="11" width="14" height="9" rx="2" /><path d="M8 11V8a4 4 0 0 1 8 0v3" /></>,
@@ -169,6 +170,7 @@ export default function App() {
   const [editBlock, setEditBlock] = useState(null);
   const [catId, setCatId] = useState(null);
   const [lock, setLock] = useState(null); // {kind:'block'|'task', id, date}
+  const [urgeOpen, setUrgeOpen] = useState(false);
   const first = useRef(true);
 
   useEffect(() => { try { localStorage.setItem(KEY, JSON.stringify(s)); } catch (e) { /* storage unavailable, keep running */ } }, [s]);
@@ -382,10 +384,7 @@ export default function App() {
 
       {view === 'tasks' && <TasksView s={s} up={up} catOf={catOf} setSheet={setSheet} setEditTask={setEditTask} setEditCat={setEditCat} setCatId={setCatId} completeTask={completeTask} setLock={setLock} />}
       {view === 'week' && <WeekView s={s} catOf={catOf} />}
-      <button className="urgefab" onClick={() => {
-        const urge = window.prompt('Urge logged. What pulled you?');
-        if (urge !== null) up((n) => { n.urges.push({ id: uid(), date: t, text: urge || 'Unspecified', at: Date.now() }); n.points += 5; n.log.push({ id: uid(), date: t, text: 'Resisted urge: ' + (urge || ''), points: 5 }); });
-      }}><Icon name="zap" size={17} />Urge?</button>
+      <button className="urgefab" onClick={() => setUrgeOpen(true)}><Icon name="zap" size={17} />Urge?</button>
 
       <div className="navwrap"><nav className="nav">
         <button className={view === 'today' ? 'active' : ''} onClick={() => setView('today')}><Icon name="flag" size={21} />Today</button>
@@ -446,6 +445,7 @@ export default function App() {
       {sheet === 'rewards' && <Rewards s={s} streak={streak} score={score} close={() => setSheet(null)} />}
       {sheet === 'records' && <Records s={s} close={() => setSheet(null)} />}
       {sheet === 'settings' && <Settings s={s} up={up} close={() => setSheet(null)} />}
+      {urgeOpen && <UrgeFlow up={up} close={() => setUrgeOpen(false)} />}
       {lock && <LockIn s={s} up={up} lock={lock} close={() => setLock(null)} completeTask={completeTask} catOf={catOf} />}
     </div>
   );
@@ -470,6 +470,91 @@ function Sheet({ title, close, children }) {
         <div className="handle" />
         <div className="toprow" style={{ marginBottom: 16 }}><h2>{title}</h2><button className="iconbtn" style={{ background: 'var(--surface-alt)', width: 36, height: 36 }} onClick={close} aria-label="Close"><Icon name="x" size={18} /></button></div>
         {children}
+      </div>
+    </div>
+  );
+}
+
+function Page({ title, close, children }) {
+  return (
+    <div className="page">
+      <div className="pageinner">
+        <div className="pagehead">
+          <button className="iconbtn" onClick={close} aria-label="Back"><Icon name="arrowl" size={20} /></button>
+          <h1>{title}</h1>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function UrgeFlow({ up, close }) {
+  const [left, setLeft] = useState(600);
+  const [what, setWhat] = useState('');
+  const [phase, setPhase] = useState('wait'); // wait | resisted | gavein
+  const [reason, setReason] = useState('');
+  useEffect(() => {
+    if (phase !== 'wait') return;
+    const iv = setInterval(() => setLeft((v) => Math.max(0, v - 1)), 1000);
+    return () => clearInterval(iv);
+  }, [phase]);
+  const mm = String(Math.floor(left / 60)).padStart(2, '0');
+  const ss = String(left % 60).padStart(2, '0');
+  const C = 2 * Math.PI * 106;
+  const resist = () => {
+    up((n) => {
+      n.urges.push({ id: uid(), date: today(), text: what.trim() || 'Unspecified', at: Date.now(), resisted: true });
+      n.points += 5;
+      n.log.push({ id: uid(), date: today(), text: 'Resisted urge' + (what.trim() ? ': ' + what.trim() : ''), points: 5 });
+    });
+    setPhase('resisted');
+  };
+  const giveIn = () => {
+    up((n) => {
+      n.urges.push({ id: uid(), date: today(), text: what.trim() || 'Unspecified', at: Date.now(), resisted: false, reason: reason.trim() });
+      n.log.push({ id: uid(), date: today(), text: 'Gave in to urge' + (reason.trim() ? ': ' + reason.trim() : ''), points: 0 });
+    });
+    setPhase('gavein');
+  };
+  return (
+    <div className="lockin topo">
+      <div className="wrap centre">
+        <span className="catpill" style={{ background: 'var(--amber)' }}><Icon name="zap" size={18} />Urge</span>
+        {phase === 'wait' && (<>
+          <h2 style={{ fontSize: 30, fontWeight: 900, lineHeight: 1.2, margin: '20px 0 0' }}>Wait it out.</h2>
+          <p style={{ fontWeight: 600, color: 'rgba(255,255,255,.7)', margin: '8px 0 0' }}>Urges peak and pass. Ten minutes, phone down, breathe.</p>
+          <div className="ringmini" style={{ margin: '28px 0' }}>
+            <svg width="240" height="240" viewBox="0 0 240 240">
+              <circle cx="120" cy="120" r="106" fill="none" stroke="rgba(255,255,255,.16)" strokeWidth="14" />
+              <circle cx="120" cy="120" r="106" fill="none" stroke="var(--amber)" strokeWidth="14" strokeLinecap="round"
+                strokeDasharray={C} strokeDashoffset={C * (1 - left / 600)} transform="rotate(-90 120 120)" />
+            </svg>
+            <span style={{ flexDirection: 'column', color: '#f4f1e6' }}>
+              <span className="timer">{mm}:{ss}</span>
+              <small style={{ fontWeight: 700, color: 'rgba(255,255,255,.7)', marginTop: 6 }}>{left === 0 ? 'You waited it out' : 'until the urge passes'}</small>
+            </span>
+          </div>
+          <div style={{ width: '100%' }}>
+            <input type="text" placeholder="What pulled you? (optional)" value={what} onChange={(e) => setWhat(e.target.value)} />
+            <button className="primary" style={{ marginTop: 4 }} onClick={resist}><Icon name="check" size={20} />I resisted, take 5 pts</button>
+            <div className="field" style={{ marginTop: 16, textAlign: 'left' }}>
+              <input type="text" placeholder="Reason if you give in (optional)" value={reason} onChange={(e) => setReason(e.target.value)} />
+            </div>
+            <button className="ghostbtn" style={{ justifyContent: 'center', width: '100%', background: 'transparent', borderColor: 'rgba(255,255,255,.35)', color: 'rgba(255,255,255,.85)', padding: 12 }} onClick={giveIn}>I gave in</button>
+            <button className="ghost" style={{ color: 'rgba(255,255,255,.6)', marginTop: 8 }} onClick={close}>Close, keep waiting</button>
+          </div>
+        </>)}
+        {phase === 'resisted' && (<>
+          <div style={{ background: 'var(--lime)', color: '#14181a', borderRadius: 999, padding: '12px 20px', fontSize: 18, fontWeight: 900, margin: '28px 0 16px', animation: 'popin .25s ease' }}>Resisted. +5 pts</div>
+          <p style={{ fontWeight: 600, color: 'rgba(255,255,255,.75)', margin: 0 }}>Logged in your records. Back to the quest.</p>
+          <button className="primary" style={{ marginTop: 24 }} onClick={close}>Done</button>
+        </>)}
+        {phase === 'gavein' && (<>
+          <h2 style={{ fontSize: 26, fontWeight: 900, margin: '28px 0 8px' }}>Logged, no guilt.</h2>
+          <p style={{ fontWeight: 600, color: 'rgba(255,255,255,.75)', margin: 0 }}>It is in the record. One slip does not cancel the day. Next block, lock in.</p>
+          <button className="primary" style={{ marginTop: 24 }} onClick={close}>Done</button>
+        </>)}
       </div>
     </div>
   );
@@ -721,7 +806,7 @@ function CategoryDetail({ s, up, catId, close, setEditTask, setSheet, completeTa
   const weekDone = s.blocks.filter((b) => b.categoryId === cat.id && b.date >= addDays(t, -6) && b.status === 'done').length;
   const pts = s.log.filter((l) => l.date >= addDays(t, -6)).reduce((a, l) => a + (l.points || 0), 0);
   return (
-    <Sheet title={cat.name} close={close}>
+    <Page title={cat.name} close={close}>
       <div style={{ position: 'relative' }}>
         <div className="notch-card" style={{ background: catColor(cat), borderRadius: 30, padding: '20px 64px 20px 20px', color: '#14181a' }}>
           <Icon name={catIcon(cat)} size={30} />
@@ -758,7 +843,7 @@ function CategoryDetail({ s, up, catId, close, setEditTask, setSheet, completeTa
         <button className="ghostbtn" onClick={() => setSheet('category')}><Icon name="pencil" size={18} />Edit category</button>
         <button className="ghostbtn danger" onClick={() => { if (window.confirm('Delete category ' + cat.name + '? Tasks stay, uncategorised.')) { up((n) => { n.categories = n.categories.filter((c) => c.id !== cat.id); }); close(); } }}><Icon name="trash" size={18} />Delete</button>
       </div>
-    </Sheet>
+    </Page>
   );
 }
 
@@ -985,7 +1070,7 @@ function Notifs({ s, up, close, completeTask, snoozeTask, setLock }) {
   const t = today();
   const unread = s.notifications.filter((x) => !x.read).length;
   return (
-    <Sheet title="Notifications" close={close}>
+    <Page title="Notifications" close={close}>
       <div className="flex" style={{ marginBottom: 14, flexWrap: 'wrap' }}>
         <span className="tag" style={{ borderRadius: 999, padding: '6px 14px', fontSize: 14 }}>{unread} unread</span>
         <span className="tag" style={{ borderRadius: 999, padding: '6px 14px', fontSize: 14 }}>{s.settings.intensity}</span>
@@ -1014,7 +1099,7 @@ function Notifs({ s, up, close, completeTask, snoozeTask, setLock }) {
           </div>
         );
       })}
-    </Sheet>
+    </Page>
   );
 }
 
@@ -1029,7 +1114,7 @@ function Rewards({ s, streak, score, close }) {
   ];
   const C = 2 * Math.PI * 41;
   return (
-    <Sheet title="Rewards" close={close}>
+    <Page title="Rewards" close={close}>
       <div className="topo" style={{ borderRadius: 30, padding: 20, color: '#fff' }}>
         <div className="flex" style={{ alignItems: 'center' }}>
           <div className="ringmini">
@@ -1089,7 +1174,7 @@ function Rewards({ s, streak, score, close }) {
           </div>
         ))}
       </div>
-    </Sheet>
+    </Page>
   );
 }
 
@@ -1100,7 +1185,7 @@ function Records({ s, close }) {
   const dates = Object.keys(byDate).sort().reverse();
   const reportDates = Object.keys(s.reports).sort().reverse();
   return (
-    <Sheet title="Records" close={close}>
+    <Page title="Records" close={close}>
       <div className="chips" style={{ marginBottom: 16 }}>
         {['All', 'Night Reports', 'Sessions', 'Urge Log', 'Task History'].map((f) => (
           <button key={f} className={'chip' + (filter === f ? ' on' : '')} style={filter === f ? {} : { background: 'var(--surface)', border: '1px solid var(--border)' }} onClick={() => setFilter(f)}>{f}</button>
@@ -1140,14 +1225,21 @@ function Records({ s, close }) {
         </div>
       )}
       {dates.length === 0 && reportDates.length === 0 && <div className="empty">No record yet. Day 1 starts with one block.</div>}
-    </Sheet>
+    </Page>
   );
 }
 
 function Settings({ s, up, close }) {
-  const [perm, setPerm] = useState(typeof Notification !== 'undefined' ? Notification.permission : 'unsupported');
+  const native = typeof window !== 'undefined' && !!window.AndroidBridge;
+  const [perm, setPerm] = useState(() => {
+    if (native) {
+      try { return window.AndroidBridge.permissionStatus(); } catch (e) { return 'granted'; }
+    }
+    return typeof Notification !== 'undefined' ? Notification.permission : 'unsupported';
+  });
+  const [testSent, setTestSent] = useState(false);
   return (
-    <Sheet title="Settings" close={close}>
+    <Page title="Settings" close={close}>
       <div className="field"><label>Reminder intensity</label>
         <div className="chips">{['Gentle', 'Strict', 'Relentless'].map((x) => <button key={x} className={'chip' + (s.settings.intensity === x ? ' on' : '')} onClick={() => up((n) => { n.settings.intensity = x; })}>{x}</button>)}</div>
         <p className="sub" style={{ marginTop: 8 }}>High and urgent work escalates with repeated nudges and a persistent banner. Relentless shortens the gaps.</p>
@@ -1158,11 +1250,19 @@ function Settings({ s, up, close }) {
       </div>
       <div className="field"><label>Notifications</label>
         <p className="sub">In the installed Android app, reminders are scheduled on the phone and fire even when the app is closed. In the browser version they fire when permission is granted.</p>
-        <button className="smallbtn" style={{ marginTop: 10 }} onClick={async () => {
-          if (window.AndroidBridge) { window.AndroidBridge.requestPermission(); setPerm('requested'); }
-          else if (Capacitor.isNativePlatform()) { const p = await LocalNotifications.requestPermissions(); setPerm(p.display); }
-          else if ('Notification' in window) setPerm(await Notification.requestPermission());
-        }}>Enable notifications ({perm})</button>
+        {native ? (<>
+          <p className="sub" style={{ marginTop: 8 }}>{perm === 'granted' ? 'Phone reminders are on. They fire even when the app is closed.' : 'Phone reminders need permission to reach you.'}</p>
+          <div className="flex" style={{ marginTop: 10, flexWrap: 'wrap' }}>
+            {perm !== 'granted' && <button className="smallbtn" onClick={() => { window.AndroidBridge.requestPermission(); setTimeout(() => { try { setPerm(window.AndroidBridge.permissionStatus()); } catch (e) {} }, 600); }}>Allow phone reminders</button>}
+            <button className="smallbtn alt" onClick={() => { window.AndroidBridge.notify('Questbound test', 'Reminders are working. Bound to your quest.'); setTestSent(true); }}>Send test reminder</button>
+          </div>
+          {testSent && <p className="sub" style={{ marginTop: 8 }}>Test sent. Check your notifications.</p>}
+        </>) : (
+          <button className="smallbtn" style={{ marginTop: 10 }} onClick={async () => {
+            if (Capacitor.isNativePlatform()) { const p = await LocalNotifications.requestPermissions(); setPerm(p.display); }
+            else if ('Notification' in window) setPerm(await Notification.requestPermission());
+          }}>Enable notifications ({perm})</button>
+        )}
       </div>
       <div className="field"><label>Profile</label>
         <p className="sub">{s.name || 'No name'} · {(s.roles || []).join(', ')} · Focus {s.focusStart} to {s.focusEnd}</p>
@@ -1172,7 +1272,7 @@ function Settings({ s, up, close }) {
         <button className="smallbtn" style={{ marginTop: 10 }} onClick={() => up((n) => { n.blocks = n.blocks.filter((b) => !isStarterBlock(b)); n.starterCleanupDismissed = true; })}>Remove starter quests</button>
       </div>
       <button className="ghost danger" onClick={() => { if (window.confirm('Reset everything? This deletes all local data.')) { try { localStorage.removeItem(KEY); } catch (e) {} location.reload(); } }}>Reset app data</button>
-    </Sheet>
+    </Page>
   );
 }
 
