@@ -192,6 +192,11 @@ export default function App() {
 
   useEffect(() => { try { localStorage.setItem(KEY, JSON.stringify(s)); } catch (e) { /* storage unavailable, keep running */ } }, [s]);
   useEffect(() => {
+    const onPop = () => { if (lock) setLock(null); else if (urgeOpen) setUrgeOpen(false); else if (sheet) setSheet(null); else if (view !== 'today') setView('today'); };
+    window.addEventListener('popstate', onPop); return () => window.removeEventListener('popstate', onPop);
+  }, [sheet, view, lock, urgeOpen]);
+  useEffect(() => { if (sheet || lock || urgeOpen || view !== 'today') { try { history.pushState({ qb: 1 }, ''); } catch (e) {} } }, [sheet, lock, urgeOpen, view]);
+  useEffect(() => {
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
     const apply = () => { const pref = (s.settings && s.settings.theme) || 'system'; document.documentElement.dataset.theme = pref === 'system' ? (mq.matches ? 'dark' : 'light') : pref; };
     apply(); mq.addEventListener('change', apply); return () => mq.removeEventListener('change', apply);
@@ -286,7 +291,7 @@ export default function App() {
       <div key={b.id} className="quest donecard compact cardin" style={{ animationDelay: Math.min(i, 8) * 60 + 'ms' }}>
         <div className="qtop"><h3 className="donetitle">{b.title}</h3>
           <span className="statuspill done"><Icon name="check" size={12} />{done ? 'Complete' : 'Skipped'}</span>
-          {smallIcons(() => { setEditBlock(b); setSheet('block'); }, () => deleteBlock(b), false)}
+          {done && <button className="textact" onClick={() => up((n) => { const x = n.blocks.find((y) => y.id === b.id); if (x) x.status = 'pending'; })}>Undo</button>}{smallIcons(() => { setEditBlock(b); setSheet('block'); }, () => deleteBlock(b), false)}
         </div>
         <div className="meta"><Icon name="clock" size={14} />{rangeLabel(b.startTime, b.minutes)} · +{b.points} pts</div>
       </div>
@@ -359,7 +364,7 @@ export default function App() {
                     onClick={() => nextBlock.type === 'report' ? document.getElementById('nightreport')?.scrollIntoView({ behavior: 'smooth' }) : completeBlock(nextBlock)}>
                     <Icon name="play" size={20} />{nextBlock.type === 'report' ? 'Write Night Report' : 'Mark Complete'}
                   </button>
-                  {nextBlock.type !== 'report' && <div className="quietrow"><button className="quiet" onClick={() => setLock({ kind: 'block', id: nextBlock.id, date: t })}>Lock In instead</button><button className="quiet" onClick={() => skipBlock(nextBlock)}>Skip</button></div>}
+                  {nextBlock.type !== 'report' && <div className="quietrow"><button className="quiet" onClick={() => setLock({ kind: 'block', id: nextBlock.id, date: t })}>Lock In instead</button><button className="quiet" onClick={() => completeBlock(nextBlock)}>Without timer</button><button className="quiet" onClick={() => skipBlock(nextBlock)}>Skip</button></div>}
                 </>) : (<>
                   <button className="primary" disabled={nextBlock.type === 'social' && !socialUnlocked}
                     onClick={() => setLock({ kind: 'block', id: nextBlock.id, date: t })}>
@@ -393,7 +398,7 @@ export default function App() {
             <span className="bar thin" style={{ display: 'block' }}><div style={{ width: score + '%' }} /></span>
           </button>
 
-          <div className="sectionhead"><h2>Today's Quest Path</h2><span className="minpill">Minimum Day</span></div>
+          <div className="sectionhead"><h2>Today's Quest Path</h2><button className="minpill" onClick={() => window.alert('Minimum day: one focus block plus the night report keeps your streak alive.')}>Minimum Day</button></div>
           {todaysBlocks.filter((b) => (!nextBlock || b.id !== nextBlock.id) && b.status !== 'done' && b.status !== 'skipped').map(blockCard)}
           {todaysTasks.map((task, i) => {
             const cat = catOf(task.categoryId); const done = occStatus(task, t) === 'done';
@@ -484,9 +489,9 @@ export default function App() {
       {sheet === 'block' && <BlockForm s={s} up={up} block={editBlock} close={() => { setSheet(null); setEditBlock(null); }} />}
       {sheet === 'habit' && <HabitForm s={s} up={up} close={() => setSheet(null)} />}
       {sheet === 'category' && <CategoryForm s={s} up={up} cat={editCat} close={() => setSheet(null)} />}
-      {sheet === 'catdetail' && <CategoryDetail s={s} up={up} catId={catId} close={() => setSheet(null)} setEditTask={setEditTask} setSheet={setSheet} completeTask={completeTask} setLock={setLock} catOf={catOf} />}
+      {sheet === 'catdetail' && <CategoryDetail s={s} up={up} catId={catId} close={() => setSheet(null)} setEditTask={setEditTask} setEditCat={setEditCat} setSheet={setSheet} completeTask={completeTask} setLock={setLock} catOf={catOf} />}
       {sheet === 'notifs' && <Notifs s={s} up={up} close={() => setSheet(null)} completeTask={completeTask} snoozeTask={snoozeTask} setLock={setLock} />}
-      {sheet === 'rewards' && <Rewards s={s} streak={streak} score={score} close={() => setSheet(null)} />}
+      {sheet === 'rewards' && <Rewards s={s} up={up} streak={streak} score={score} close={() => setSheet(null)} />}
       {sheet === 'records' && <Records s={s} close={() => setSheet(null)} />}
       {sheet === 'settings' && <Settings s={s} up={up} close={() => setSheet(null)} />}
       {urgeOpen && <UrgeFlow up={up} close={() => setUrgeOpen(false)} />}
@@ -627,7 +632,7 @@ function Onboarding({ onDone }) {
         <p>Questbound. Bound to your quest. Locked into your day.</p>
       </div>
       <div className="steps">{[0, 1, 2, 3, 4, 5].map((i) => <div key={i} className={i <= step ? 'on' : ''} />)}</div>
-      <div className="stepcap">Step {step + 1} of 6: {['Who are you', 'Your focus areas', 'Your subjects', 'Your schedule', 'Self work habits', 'Your weekly reward'][step]}</div>
+      <div className="stepcap">Step {step + 1} of 6: {['Who are you', 'Your focus areas', 'Your subjects', 'Your schedule', 'Your weekly reward', 'Ready'][step]}</div>
       <div className="card" style={{ marginTop: 0, padding: 20 }}>
       {step === 0 && (<>
         <h2>Who are you?</h2><p className="sub">Pick every role that fits. You can be all of them at once.</p>
@@ -747,7 +752,7 @@ function NightReport({ s, up }) {
           <div className="field"><label>Why? What mattered?</label><textarea rows="2" value={why} onChange={(e) => setWhy(e.target.value)} /></div>
           <div className="field"><label>Screen time today</label><input value={screen} onChange={(e) => setScreen(e.target.value)} placeholder="For example: 3h 20m" /></div>
           <div className="field"><label>Tomorrow's most important task</label><input value={tomorrow} onChange={(e) => setTomorrow(e.target.value)} /></div>
-          <button className="primary black" onClick={() => up((n) => { const firstTime = !n.reports[t]; n.reports[t] = { did, why, screen, tomorrow }; if (firstTime) { n.points += 20; n.log.push({ id: uid(), date: t, text: 'Night report filed', points: 20 }); const b = n.blocks.find((x) => x.date === t && x.type === 'report'); if (b) b.status = 'done'; } })}><Icon name="moon" size={20} />{s.reports[t] ? 'Update Report' : 'Save Report, +15 Points'}</button>
+          <button className="primary black" onClick={() => up((n) => { const firstTime = !n.reports[t]; n.reports[t] = { did, why, screen, tomorrow }; if (firstTime) { n.points += 15; n.log.push({ id: uid(), date: t, text: 'Night report filed', points: 15 }); const b = n.blocks.find((x) => x.date === t && x.type === 'report'); if (b) b.status = 'done'; } })}><Icon name="moon" size={20} />{s.reports[t] ? 'Update Report' : 'Save Report, +15 Points'}</button>
         </div>
       )}
     </div>
@@ -805,7 +810,7 @@ function TasksView({ s, up, catOf, setSheet, setEditTask, setEditCat, setCatId, 
   const remaining = (cat) => s.tasks.filter((x) => x.categoryId === cat.id && nextDue(x)).length;
   const weekDone = (cat) => s.blocks.filter((b) => b.categoryId === cat.id && b.date >= addDays(t, -6) && b.status === 'done').length
     + s.tasks.filter((x) => x.categoryId === cat.id && Object.entries(x.occurrences || {}).some(([d, o]) => d >= addDays(t, -6) && o.status === 'done')).length;
-  const groups = [['Overdue', (x) => isOverdue(x)], ['Today', (x) => occursOn(x, t) && occStatus(x, t) === 'pending'], ['Tomorrow', (x) => nextDue(x) === addDays(t, 1)], ['This Week', (x) => { const d = nextDue(x); return d && d > addDays(t, 1) && d <= addDays(t, 7); }], ['Later', (x) => { const d = nextDue(x); return d && d > addDays(t, 7); }], ['Completed', (x) => !nextDue(x) && !x.paused]];
+  const groups = [['Overdue', (x) => isOverdue(x)], ['Today', (x) => occursOn(x, t) && occStatus(x, t) === 'pending'], ['Tomorrow', (x) => nextDue(x) === addDays(t, 1)], ['This Week', (x) => { const d = nextDue(x); return d && d > addDays(t, 1) && d <= addDays(t, 7); }], ['Later', (x) => { const d = nextDue(x); return d && d > addDays(t, 7); }], ['Paused Series', (x) => x.paused], ['Completed', (x) => !nextDue(x) && !x.paused]];
   const overdueN = s.tasks.filter((x) => x.type !== 'Habit' && isOverdue(x)).length;
   return (
     <div className="screen">
@@ -841,14 +846,14 @@ function TasksView({ s, up, catOf, setSheet, setEditTask, setEditCat, setCatId, 
   );
 }
 
-function CategoryDetail({ s, up, catId, close, setEditTask, setSheet, completeTask, setLock, catOf }) {
+function CategoryDetail({ s, up, catId, close, setEditTask, setEditCat, setSheet, completeTask, setLock, catOf }) {
   const cat = s.categories.find((c) => c.id === catId);
   const t = today();
   if (!cat) return null;
   const tasks = s.tasks.filter((x) => x.categoryId === cat.id);
   const blocks = s.blocks.filter((b) => b.date === t && b.categoryId === cat.id);
   const weekDone = s.blocks.filter((b) => b.categoryId === cat.id && b.date >= addDays(t, -6) && b.status === 'done').length;
-  const pts = s.log.filter((l) => l.date >= addDays(t, -6)).reduce((a, l) => a + (l.points || 0), 0);
+  const pts = s.blocks.filter((b) => b.categoryId === cat.id && b.date >= addDays(t, -6) && b.status === 'done').reduce((a, b) => a + (b.points || 0), 0);
   return (
     <Page title={cat.name} close={close}>
       <div style={{ position: 'relative' }}>
@@ -884,7 +889,7 @@ function CategoryDetail({ s, up, catId, close, setEditTask, setSheet, completeTa
       {tasks.length === 0 && <div className="empty">Nothing here yet.</div>}
       {tasks.map((task) => <TaskCard key={task.id} task={task} s={s} up={up} catOf={catOf} setSheet={setSheet} setEditTask={setEditTask} completeTask={completeTask} setLock={(l) => { close(); setLock(l); }} />)}
       <div className="flex" style={{ marginTop: 18, flexWrap: 'wrap' }}>
-        <button className="ghostbtn" onClick={() => setSheet('category')}><Icon name="pencil" size={18} />Edit category</button>
+        <button className="ghostbtn" onClick={() => { setEditCat(cat); setSheet('category'); }}><Icon name="pencil" size={18} />Edit category</button>
         <button className="ghostbtn danger" onClick={() => { if (window.confirm('Delete category ' + cat.name + '? Tasks stay, uncategorised.')) { up((n) => { n.categories = n.categories.filter((c) => c.id !== cat.id); }); close(); } }}><Icon name="trash" size={18} />Delete</button>
       </div>
     </Page>
@@ -1148,14 +1153,14 @@ function Notifs({ s, up, close, completeTask, snoozeTask, setLock }) {
   );
 }
 
-function Rewards({ s, streak, score, close }) {
+function Rewards({ s, up, streak, score, close }) {
   const level = Math.floor(s.points / 500) + 1;
   const levelNames = ['Starter', 'Locked In', 'Quest Runner', 'Streak Keeper', 'Discipline Pro', 'Questbound'];
   const badges = [
     ['First quest', 'Clear your first block or task', s.log.length >= 1], ['100 points', 'Earn 100 total points', s.points >= 100],
     ['500 points', 'Earn 500 total points', s.points >= 500], ['3 day streak', 'Show up 3 days in a row', streak >= 3],
     ['7 day streak', 'Show up 7 days in a row', streak >= 7], ['Night reporter', 'File 3 night reports', Object.keys(s.reports).length >= 3],
-    ['Urge resister', 'Resist 3 urges', s.urges.length >= 3], ['Level 3', 'Reach level 3', level >= 3],
+    ['Urge resister', 'Resist 3 urges', s.urges.filter((u) => u.resisted !== false).length >= 3], ['Level 3', 'Reach level 3', level >= 3],
   ];
   const C = 2 * Math.PI * 41;
   return (
@@ -1179,7 +1184,7 @@ function Rewards({ s, streak, score, close }) {
         <div className="statgrid">
           <div className="stat"><b><Icon name="flame" size={17} style={{ color: '#ffb59d' }} />{streak}</b><span>day streak</span></div>
           <div className="stat"><b><Icon name="star" size={17} style={{ color: '#f5c542' }} />{s.points}</b><span>total points</span></div>
-          <div className="stat"><b><Icon name="award" size={17} style={{ color: 'var(--lime)' }} />Lv {level}</b><span>{s.urges.length} urges resisted</span></div>
+          <div className="stat"><b><Icon name="award" size={17} style={{ color: 'var(--lime)' }} />Lv {level}</b><span>{s.urges.filter((u) => u.resisted !== false).length} urges resisted</span></div>
         </div>
         <div className="bar" style={{ height: 12, background: 'rgba(255,255,255,.2)', marginTop: 12 }}>
           <div style={{ width: ((s.points % 500) / 500) * 100 + '%', background: 'var(--lime)' }} />
@@ -1192,7 +1197,7 @@ function Rewards({ s, streak, score, close }) {
             <h2 style={{ margin: '8px 0 0' }}>Weekly reward</h2>
             <p style={{ fontWeight: 700, opacity: .8, margin: '4px 0 0' }}>{s.reward}</p>
             <div className="bar" style={{ height: 12, background: 'rgba(20,24,26,.2)', marginTop: 12 }}><div style={{ width: score + '%', background: '#16211a' }} /></div>
-            <button className="blackpill" style={{ marginTop: 14 }} disabled={score < 70}><Icon name={score >= 70 ? 'gift' : 'lock'} size={18} />{score >= 70 ? 'Claim reward' : 'Keep going, ' + score + '% there'}</button>
+            <button className="blackpill" style={{ marginTop: 14 }} disabled={score < 70 || s.rewardClaimedWeek === today().slice(0, 8)} onClick={() => up((n) => { n.rewardClaimedWeek = today().slice(0, 8); n.log.push({ id: uid(), date: today(), text: 'Claimed weekly reward: ' + n.reward, points: 0 }); })}><Icon name={score >= 70 ? 'gift' : 'lock'} size={18} />{s.rewardClaimedWeek === today().slice(0, 8) ? 'Reward claimed' : score >= 70 ? 'Claim reward' : 'Keep going, ' + score + '% there'}</button>
           </div>
           <span className="notcharrow big"><Icon name="arrow" size={20} /></span>
         </div>
@@ -1264,7 +1269,7 @@ function Records({ s, close }) {
           {[...s.urges].reverse().map((u) => (
             <div key={u.id} className="dlrow">
               <span className="grow"><div className="t">{u.text}</div><div className="c">{fmtDate(u.date)}</div></span>
-              <span className="tag" style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}>Resisted</span>
+              <span className="tag" style={{ background: u.resisted === false ? 'var(--coral)' : 'var(--accent)', color: '#fff' }}>{u.resisted === false ? 'Gave in' : 'Resisted'}</span>
             </div>
           ))}
         </div>
