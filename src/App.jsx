@@ -3,8 +3,8 @@ import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
 
 const KEY = 'discipline-app-v1';
-const APP_VERSION_CODE = 8;
-const APP_VERSION_NAME = '1.7';
+const APP_VERSION_CODE = 9;
+const APP_VERSION_NAME = '1.8';
 const UPDATE_URL = 'https://raw.githubusercontent.com/sibtainucp-tech/discipline-app/main/version.json';
 async function checkForUpdate() {
   try {
@@ -91,6 +91,11 @@ const fmtTime = (hm) => { if (!hm) return ''; const [h, m] = hm.split(':').map(N
 const addMins = (hm, mins) => { const [h, m] = (hm || '20:00').split(':').map(Number); const tot = (h * 60 + m + mins) % 1440; return String(Math.floor(tot / 60)).padStart(2, '0') + ':' + String(tot % 60).padStart(2, '0'); };
 const rangeLabel = (start, mins) => start ? fmtTime(start) + ' to ' + fmtTime(addMins(start, mins || 0)) : '';
 const nowHM = () => { const d = new Date(); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
+const daysUntil = (date) => Math.round((new Date(date + 'T12:00:00') - new Date(today() + 'T12:00:00')) / 86400000);
+const countdownLabel = (date) => { const d = daysUntil(date); return d < 0 ? Math.abs(d) + 'd ago' : d === 0 ? 'Today' : d === 1 ? 'Tomorrow' : 'in ' + d + ' days'; };
+const sortedSubjects = (subjects) => [...(subjects || [])].sort((a, b) => (b.weak ? 1 : 0) - (a.weak ? 1 : 0) || String(a.name).localeCompare(String(b.name)));
+const quizSubjects = (subjects) => sortedSubjects(subjects).filter((x) => x.quiz && x.quiz >= today()).sort((a, b) => a.quiz < b.quiz ? -1 : 1);
+const isStudyCat = (cat) => !!cat && /study/i.test(cat.name || '');
 
 function defaultState() {
   return {
@@ -106,6 +111,7 @@ function load() {
     if (raw) {
       const st = { ...defaultState(), ...JSON.parse(raw) };
       st.settings = { ...defaultState().settings, ...(st.settings || {}) };
+      st.subjects = (Array.isArray(st.subjects) ? st.subjects : []).filter((x) => x && x.name).map((x) => ({ name: String(x.name), weak: !!x.weak, quiz: x.quiz || x.examDate || x.date || '' }));
       // migrate: give old blocks a start time, sequential from focus start per day
       const cursor = {};
       (st.blocks || []).forEach((b) => {
@@ -218,6 +224,7 @@ export default function App() {
   const [editTask, setEditTask] = useState(null);
   const [editCat, setEditCat] = useState(null);
   const [editBlock, setEditBlock] = useState(null);
+  const [blockPreset, setBlockPreset] = useState(null);
   const [catId, setCatId] = useState(null);
   const [lock, setLock] = useState(null); // {kind:'block'|'task', id, date}
   const [urgeOpen, setUrgeOpen] = useState(false);
@@ -253,6 +260,7 @@ export default function App() {
       if (occursOn(task, tm) && occStatus(task, tm) === 'pending') push('tmr-' + task.id + t, 'Due tomorrow: ' + task.title, 'Start today and tomorrow gets easy.', task.id);
       if (isOverdue(task)) push('over-' + task.id + t + ((task.priority === 'High' || task.priority === 'Urgent') ? '-' + Math.floor(Date.now() / (INTENSITY_GAP[s.settings.intensity] || INTENSITY_GAP.Strict)) : ''), 'Overdue: ' + task.title, 'This is still open. Start it now or snooze with a reason.', task.id);
     });
+    quizSubjects(s.subjects).forEach((x) => { const d = daysUntil(x.quiz); if (d <= 7) push('quiz-' + x.name + x.quiz + t, (d === 0 ? 'Quiz today: ' : 'Quiz ' + countdownLabel(x.quiz).toLowerCase() + ': ') + x.name, 'Quiz or exam on ' + fmtDate(x.quiz) + '. Add a study quest for ' + x.name + '.'); });
     const todays = s.blocks.filter((b) => b.date === t);
     const focusDone = todays.filter((b) => b.type === 'focus').every((b) => b.status === 'done');
     if (todays.some((b) => b.type === 'social') && focusDone && todays.find((b) => b.type === 'social').status === 'pending') push('social-' + t, 'Social slot unlocked', 'You earned it. 15 minutes, timer on.');
@@ -308,6 +316,12 @@ export default function App() {
   const deleteBlock = (b) => { if (window.confirm('Delete "' + b.title + '"?')) up((n) => { n.blocks = n.blocks.filter((x) => x.id !== b.id); }); };
   const deleteTask = (task) => { if (window.confirm('Delete "' + task.title + '"?')) { cancelNativeReminders(task); up((n) => { n.tasks = n.tasks.filter((x) => x.id !== task.id); }); } };
   const removeStarters = () => up((n) => { n.blocks = n.blocks.filter((b) => !isStarterBlock(b)); n.starterCleanupDismissed = true; });
+  const startStudy = (subject) => {
+    const studyCat = s.categories.find(isStudyCat) || s.categories[0];
+    setEditBlock(null);
+    setBlockPreset({ title: 'Study: ' + subject.name, categoryId: studyCat ? studyCat.id : '', subject: subject.name, minutes: 50 });
+    setSheet('block');
+  };
 
   if (!s.onboarded) return <Onboarding onDone={(data) => up((n) => { Object.assign(n, data); n.onboarded = true; })} />;
 
@@ -475,7 +489,13 @@ export default function App() {
             </div>
           )}
 
-          <Deadlines s={s} catOf={catOf} setLock={setLock} onAll={() => setView('tasks')} />
+          {(() => { const weak = sortedSubjects(s.subjects).find((x) => x.weak); const hasStudyToday = todaysBlocks.some((b) => b.subject === (weak && weak.name) || (weak && b.title === 'Study: ' + weak.name)); return weak && !hasStudyToday ? (
+            <div className="card cardin" style={{ borderRadius: 26, padding: 16 }}>
+              <div className="flex"><span className="icontile" style={{ background: 'var(--amber)', width: 36, height: 36, borderRadius: 12 }}><Icon name="book" size={19} /></span>
+                <span className="grow"><b>Weak subject: {weak.name}</b><div className="sub">Weak, start here{weak.quiz && weak.quiz >= t ? ' · Quiz ' + fmtDate(weak.quiz) + ' (' + countdownLabel(weak.quiz) + ')' : ''}</div></span>
+                <button className="blackpill" onClick={() => startStudy(weak)}><Icon name="plus" size={16} />Study quest</button></div>
+            </div>) : null; })()}
+          <Deadlines s={s} catOf={catOf} setLock={setLock} onAll={() => setView('tasks')} onQuiz={startStudy} />
           <CountsHabits s={s} up={up} />
           <NightReport s={s} up={up} />
         </div>
@@ -536,10 +556,10 @@ export default function App() {
         </div>
       )}
       {sheet === 'task' && <TaskForm s={s} up={up} task={editTask} close={() => setSheet(null)} />}
-      {sheet === 'block' && <BlockForm s={s} up={up} block={editBlock} close={() => { setSheet(null); setEditBlock(null); }} />}
+      {sheet === 'block' && <BlockForm s={s} up={up} block={editBlock} preset={blockPreset} close={() => { setSheet(null); setEditBlock(null); setBlockPreset(null); }} />}
       {sheet === 'habit' && <HabitForm s={s} up={up} close={() => setSheet(null)} />}
       {sheet === 'category' && <CategoryForm s={s} up={up} cat={editCat} close={() => setSheet(null)} />}
-      {sheet === 'catdetail' && <CategoryDetail s={s} up={up} catId={catId} close={() => setSheet(null)} setEditTask={setEditTask} setEditCat={setEditCat} setSheet={setSheet} completeTask={completeTask} setLock={setLock} catOf={catOf} />}
+      {sheet === 'catdetail' && <CategoryDetail s={s} up={up} catId={catId} close={() => setSheet(null)} setEditTask={setEditTask} setEditCat={setEditCat} setSheet={setSheet} completeTask={completeTask} setLock={setLock} catOf={catOf} startStudy={startStudy} />}
       {sheet === 'notifs' && <Notifs s={s} up={up} close={() => setSheet(null)} completeTask={completeTask} snoozeTask={snoozeTask} setLock={setLock} />}
       {sheet === 'rewards' && <Rewards s={s} up={up} streak={streak} score={score} close={() => setSheet(null)} />}
       {sheet === 'records' && <Records s={s} close={() => setSheet(null)} />}
@@ -756,7 +776,7 @@ function Onboarding({ onDone }) {
   );
 }
 
-function Deadlines({ s, catOf, setLock, onAll }) {
+function Deadlines({ s, catOf, setLock, onAll, onQuiz }) {
   const t = today();
   const items = s.tasks.filter((task) => task.type !== 'Habit' && !task.paused && !task.ended).map((task) => {
     const doneToday = occursOn(task, t) && occStatus(task, t) === 'done';
@@ -767,14 +787,22 @@ function Deadlines({ s, catOf, setLock, onAll }) {
   // Pending and overdue first. Recurring tasks already done today sink to the bottom.
   items.sort((a, b) => (a.doneToday - b.doneToday) || (a.due < b.due ? -1 : a.due > b.due ? 1 : 0));
   const pending = items.filter((x) => !x.doneToday);
-  const shown = pending.length ? pending.slice(0, 3) : [];
+  const quizzes = quizSubjects(s.subjects).filter((x) => x.quiz <= addDays(t, 14)).map((x) => ({ quiz: x, due: x.quiz }));
+  const shown = [...pending.map((x) => ({ ...x })), ...quizzes].sort((a, b) => a.due < b.due ? -1 : a.due > b.due ? 1 : 0).slice(0, 4);
   if (!shown.length) return null;
   const overdueCount = pending.filter((x) => x.due < t).length;
   return (
     <div className="card">
       <div className="toprow"><h2>Deadlines First</h2><button className="minpill" style={{ background: 'var(--surface-alt)' }} onClick={onAll}>All tasks</button></div>
       {overdueCount > 0 && <p style={{ color: 'var(--coral)', fontSize: 14, fontWeight: 600, margin: '8px 0 0' }}>{overdueCount} overdue. Clear one now and the day gets lighter.</p>}
-      {shown.map(({ task, due }) => (
+      {shown.map(({ task, quiz, due }) => quiz ? (
+        <div key={'quiz-' + quiz.name + due} className="dlrow">
+          <span className="cbar" style={{ background: 'var(--amber)' }} />
+          <span className="grow"><div className="t">{quiz.name} quiz</div>
+            <div className={'c' + (due <= addDays(t, 1) ? ' hot' : '')}>{fmtDate(due)} · {countdownLabel(due)}{quiz.weak ? ' · Weak subject' : ''}</div></span>
+          <button className="workpill" onClick={() => onQuiz && onQuiz(quiz)}><Icon name="book" size={15} />Study</button>
+        </div>
+      ) : (
         <div key={task.id} className="dlrow">
           <span className="cbar" style={{ background: catColor(catOf(task.categoryId)) }} />
           <span className="grow"><div className="t">{task.title}</div>
@@ -782,7 +810,7 @@ function Deadlines({ s, catOf, setLock, onAll }) {
           <button className="workpill" onClick={() => setLock({ kind: 'task', id: task.id, date: due < t ? t : due })}><Icon name="lock" size={15} />Work</button>
         </div>
       ))}
-      {pending.length > 3 && <button className="ghost" style={{ color: 'var(--dim)', fontWeight: 800 }} onClick={onAll}>+{pending.length - 3} more due soon</button>}
+      {pending.length + quizzes.length > 4 && <button className="ghost" style={{ color: 'var(--dim)', fontWeight: 800 }} onClick={onAll}>+{pending.length + quizzes.length - 4} more due soon</button>}
     </div>
   );
 }
@@ -943,7 +971,7 @@ function TasksView({ s, up, catOf, setSheet, setEditTask, setEditCat, setCatId, 
   );
 }
 
-function CategoryDetail({ s, up, catId, close, setEditTask, setEditCat, setSheet, completeTask, setLock, catOf }) {
+function CategoryDetail({ s, up, catId, close, setEditTask, setEditCat, setSheet, completeTask, setLock, catOf, startStudy }) {
   const cat = s.categories.find((c) => c.id === catId);
   const t = today();
   if (!cat) return null;
@@ -968,6 +996,22 @@ function CategoryDetail({ s, up, catId, close, setEditTask, setEditCat, setSheet
         <span className="notcharrow big"><Icon name="arrow" size={20} /></span>
       </div>
       <button className="primary black" onClick={() => { setEditTask(null); setSheet('task'); }}><Icon name="plus" size={20} />Add Task in {cat.name}</button>
+      {isStudyCat(cat) && (
+        <div className="card" style={{ borderRadius: 30, padding: 20 }}>
+          <h2>Your Subjects</h2>
+          <p className="sub" style={{ marginTop: 4 }}>From your setup. Tap a subject to add a study quest for today.</p>
+          {sortedSubjects(s.subjects).length === 0 && <div className="empty">No subjects yet. Add them in Settings, Edit subjects.</div>}
+          {sortedSubjects(s.subjects).map((x) => (
+            <button key={x.name} className="subjectrow" onClick={() => startStudy(x)}>
+              <span className="icontile" style={{ background: x.weak ? 'var(--amber)' : catColor(cat), width: 38, height: 38, borderRadius: 13 }}><Icon name="book" size={19} /></span>
+              <span className="grow"><span className="t">{x.name}</span>
+                <span className="c">{x.weak ? 'Weak, start here' : 'Study quest'}{x.quiz && x.quiz >= t ? ' · Quiz ' + fmtDate(x.quiz) + ' (' + countdownLabel(x.quiz) + ')' : x.quiz ? ' · Quiz was ' + fmtDate(x.quiz) : ''}</span></span>
+              {x.weak && <span className="tag amber">Weak</span>}
+              <span className="workpill"><Icon name="plus" size={15} />Study</span>
+            </button>
+          ))}
+        </div>
+      )}
       {blocks.length > 0 && (
         <div className="card" style={{ borderRadius: 30, padding: 20 }}>
           <h2>Today's Blocks</h2>
@@ -1054,7 +1098,7 @@ function TaskForm({ s, up, task, close }) {
         <div className="field grow"><label>Effort (minutes)</label><input type="number" min="5" step="5" value={f.effort} onChange={(e) => set('effort', e.target.value)} /></div>
         <div className="field grow"><label>Category</label><select value={f.categoryId} onChange={(e) => set('categoryId', e.target.value)}>{s.categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></div>
       </div>
-      {s.subjects.length > 0 && <div className="field"><label>Subject (optional)</label><select value={f.subject || ''} onChange={(e) => set('subject', e.target.value)}><option value="">None</option>{s.subjects.map((x) => <option key={x.name}>{x.name}</option>)}</select></div>}
+      {s.subjects.length > 0 && (isStudyCat(s.categories.find((c) => c.id === f.categoryId)) || f.type === 'Quiz or Exam' || f.type === 'Assignment') && <div className="field"><label>Subject</label><div className="chips">{sortedSubjects(s.subjects).map((x) => <button key={x.name} className={'chip' + (f.subject === x.name ? ' on' : '')} onClick={() => setF({ ...f, subject: f.subject === x.name ? '' : x.name, title: f.title.trim() ? f.title : (f.type === 'Quiz or Exam' ? x.name + ' quiz' : 'Study: ' + x.name), deadline: f.type === 'Quiz or Exam' && x.quiz ? x.quiz : f.deadline })}>{x.name}{x.weak ? ' · weak' : ''}</button>)}</div></div>}
       {f.type === 'Meeting' && <div className="flex"><div className="field grow"><label>Who</label><input value={f.who || ''} onChange={(e) => set('who', e.target.value)} /></div><div className="field grow"><label>Where</label><input value={f.where || ''} onChange={(e) => set('where', e.target.value)} /></div></div>}
       <div className="field"><label>Notes</label><textarea rows="2" value={f.notes || ''} onChange={(e) => set('notes', e.target.value)} /></div>
       <button className="primary" disabled={!f.title.trim()} onClick={save}>{task ? 'Save changes' : 'Add task'}</button>
@@ -1069,17 +1113,19 @@ function TaskForm({ s, up, task, close }) {
   );
 }
 
-function BlockForm({ s, up, block, close }) {
-  const [title, setTitle] = useState(block ? block.title : ''); const [mins, setMins] = useState(block ? block.minutes : 50); const [cat, setCat] = useState(block ? block.categoryId : (s.categories[0] || {}).id || ''); const [start, setStart] = useState(block && block.startTime ? block.startTime : nowHM());
+function BlockForm({ s, up, block, preset, close }) {
+  const [title, setTitle] = useState(block ? block.title : preset ? preset.title : ''); const [mins, setMins] = useState(block ? block.minutes : preset && preset.minutes ? preset.minutes : 50); const [cat, setCat] = useState(block ? block.categoryId : preset && preset.categoryId ? preset.categoryId : (s.categories[0] || {}).id || ''); const [start, setStart] = useState(block && block.startTime ? block.startTime : nowHM()); const [subject, setSubject] = useState(block && block.subject ? block.subject : preset && preset.subject ? preset.subject : '');
   return (
     <Sheet title={block ? 'Edit focus block' : 'Focus block'} close={close}>
       <div className="field"><label>Title</label><input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="One thing, clearly" /></div>
+      {s.subjects.length > 0 && (isStudyCat(s.categories.find((c) => c.id === cat)) || subject) && <div className="field"><label>Subject</label><div className="chips">{sortedSubjects(s.subjects).map((x) => <button key={x.name} className={'chip' + (subject === x.name ? ' on' : '')} onClick={() => { setSubject(subject === x.name ? '' : x.name); if (!title.trim() || title.startsWith('Study: ')) setTitle('Study: ' + x.name); }}>{x.name}{x.weak ? ' · weak' : ''}</button>)}</div></div>}
+      <div className="field"><label>Duration</label><div className="chips">{[25, 45, 50, 60, 90].map((m) => <button key={m} className={'chip' + (mins === m ? ' on' : '')} onClick={() => setMins(m)}>{m} min</button>)}</div></div>
       <div className="flex">
         <div className="field grow"><label>Minutes</label><input type="number" min="5" step="5" value={mins} onChange={(e) => setMins(Number(e.target.value))} /></div>
         <div className="field grow"><label>Category</label><select value={cat} onChange={(e) => setCat(e.target.value)}>{s.categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></div>
         <div className="field grow"><label>Start time</label><input type="time" value={start} onChange={(e) => setStart(e.target.value)} /></div>
       </div>
-      <button className="primary" disabled={!title.trim()} onClick={() => { up((n) => { if (block) { const b = n.blocks.find((x) => x.id === block.id); if (b) Object.assign(b, { title: title.trim(), categoryId: cat, minutes: mins, points: blockPoints(mins), startTime: start }); } else n.blocks.push({ id: uid(), date: today(), title: title.trim(), categoryId: cat, minutes: mins, type: 'focus', points: blockPoints(mins), status: 'pending', startTime: start }); }); close(); }}>{block ? 'Save changes' : "Add to today's path"}</button>
+      <button className="primary" disabled={!title.trim()} onClick={() => { up((n) => { if (block) { const b = n.blocks.find((x) => x.id === block.id); if (b) Object.assign(b, { title: title.trim(), categoryId: cat, minutes: mins, points: blockPoints(mins), startTime: start, subject }); } else n.blocks.push({ id: uid(), date: today(), title: title.trim(), categoryId: cat, minutes: mins, type: 'focus', points: blockPoints(mins), status: 'pending', startTime: start, subject }); }); close(); }}>{block ? 'Save changes' : "Add to today's path"}</button>
       {block && <button className="ghost danger" onClick={() => { if (window.confirm('Delete "' + block.title + '"?')) { up((n) => { n.blocks = n.blocks.filter((x) => x.id !== block.id); }); close(); } }}>Delete this quest</button>}
     </Sheet>
   );
@@ -1109,7 +1155,7 @@ function WeekView({ s, catOf }) {
   const weekBlocks = s.blocks.filter((b) => days.includes(b.date));
   const weekDone = weekBlocks.filter((b) => b.status === 'done').length;
   const weekPts = s.log.filter((l) => days.includes(l.date)).reduce((a, l) => a + (l.points || 0), 0);
-  const upcoming = s.tasks.map((task) => ({ task, due: nextDue(task) })).filter((x) => x.due && x.due >= t).sort((a, b) => a.due < b.due ? -1 : 1).slice(0, 4);
+  const upcoming = [...s.tasks.map((task) => ({ task, due: nextDue(task) })).filter((x) => x.due && x.due >= t), ...quizSubjects(s.subjects).map((x) => ({ quiz: x, due: x.quiz }))].sort((a, b) => a.due < b.due ? -1 : 1).slice(0, 5);
   const dayScore = (d) => {
     const bs = s.blocks.filter((b) => b.date === d);
     if (!bs.length) return null;
@@ -1163,7 +1209,16 @@ function WeekView({ s, catOf }) {
             </span>
           </div>
         ))}
-        {blocks.length + tasks.length === 0 && <div className="empty">Nothing scheduled. Rest is also a plan.</div>}
+        {quizSubjects(s.subjects).filter((x) => x.quiz === sel).map((x) => (
+          <div key={'selquiz-' + x.name} className="tlrow">
+            <span className="tltime">Quiz</span>
+            <span className="tlpill" style={{ background: 'var(--amber)' }}>
+              <span className="grow"><div className="tt">{x.name} quiz</div><div className="tm">{countdownLabel(x.quiz)}{x.weak ? ' · Weak subject' : ''}</div></span>
+              <span className="trange">{fmtDate(x.quiz)}</span>
+            </span>
+          </div>
+        ))}
+        {blocks.length + tasks.length === 0 && !quizSubjects(s.subjects).some((x) => x.quiz === sel) && <div className="empty">Nothing scheduled. Rest is also a plan.</div>}
       </div>
 
       <div className="card" style={{ borderRadius: 30, padding: 20 }}>
@@ -1186,7 +1241,13 @@ function WeekView({ s, catOf }) {
       {upcoming.length > 0 && (
         <div className="card" style={{ borderRadius: 30, padding: 20 }}>
           <h2>Upcoming Deadlines</h2>
-          {upcoming.map(({ task, due }) => (
+          {upcoming.map(({ task, quiz, due }) => quiz ? (
+            <div key={'quiz-' + quiz.name + due} className="dlrow">
+              <span className="cbar" style={{ background: 'var(--amber)' }} />
+              <span className="grow"><div className="t">{quiz.name} quiz</div><div className="c">{fmtDate(due)} · {countdownLabel(due)}{quiz.weak ? ' · Weak subject' : ''}</div></span>
+              <span className={'tag' + (due <= addDays(t, 1) ? ' amber' : '')}>{countdownLabel(due)}</span>
+            </div>
+          ) : (
             <div key={task.id} className="dlrow">
               <span className="cbar" style={{ background: catColor(catOf(task.categoryId)) }} />
               <span className="grow"><div className="t">{task.title}</div><div className="c">{fmtDate(due)}</div></span>
@@ -1419,6 +1480,14 @@ function Settings({ s, up, close }) {
           }}>Enable notifications ({perm})</button>
         )}
       </div>
+      <SubjectsEditor s={s} up={up} />
+      <div className="field"><label>Roles</label>
+        <div className="chips">{ROLES.map((r) => <button key={r} className={'chip' + ((s.roles || []).includes(r) ? ' on' : '')} onClick={() => up((n) => { n.roles = (n.roles || []).includes(r) ? n.roles.filter((x) => x !== r) : [...(n.roles || []), r]; })}>{r}</button>)}</div>
+      </div>
+      <div className="field"><label>Focus areas</label>
+        <div className="chips">{AREAS.map((a) => <button key={a} className={'chip' + ((s.areas || []).includes(a) ? ' on' : '')} onClick={() => up((n) => { const on = (n.areas || []).includes(a); n.areas = on ? n.areas.filter((x) => x !== a) : [...(n.areas || []), a]; if (!on && !n.categories.some((c) => c.name === a)) n.categories.push({ id: uid(), name: a, color: (AREA_STYLE[a] || [])[0] || COLORS[0], icon: (AREA_STYLE[a] || [])[1] || 'flag', weeklyTarget: 5 }); })}>{a}</button>)}</div>
+        <p className="sub" style={{ marginTop: 8 }}>Adding an area creates its category. Removing an area keeps the category and its tasks.</p>
+      </div>
       <div className="field"><label>Profile</label>
         <p className="sub">{s.name || 'No name'} · {(s.roles || []).join(', ')} · Focus {fmtTime(s.focusStart)} to {fmtTime(s.focusEnd)}</p>
       </div>
@@ -1436,6 +1505,36 @@ function Settings({ s, up, close }) {
       </div>
       <button className="ghost danger" onClick={() => { if (window.confirm('Reset everything? This deletes all local data.')) { try { localStorage.removeItem(KEY); } catch (e) {} location.reload(); } }}>Reset app data</button>
     </Page>
+  );
+}
+
+function SubjectsEditor({ s, up }) {
+  const [name, setName] = useState(''); const [quiz, setQuiz] = useState(''); const [weak, setWeak] = useState(false);
+  const patch = (i, data) => up((n) => { n.subjects = sortedSubjects(n.subjects).map((x, j) => j === i ? { ...x, ...data } : x); });
+  const list = sortedSubjects(s.subjects);
+  return (
+    <div className="field"><label>Edit subjects</label>
+      <p className="sub">These drive study quests, weak subject suggestions and quiz deadlines.</p>
+      {list.map((x, i) => (
+        <div key={x.name + i} className="subjectedit">
+          <input value={x.name} aria-label="Subject name" onChange={(e) => patch(i, { name: e.target.value })} />
+          <div className="flex" style={{ marginTop: 8, flexWrap: 'wrap' }}>
+            <button className={'chip' + (x.weak ? ' on' : '')} onClick={() => patch(i, { weak: !x.weak })}>{x.weak ? 'Weak' : 'Mark weak'}</button>
+            <input type="date" aria-label="Quiz or exam date" value={x.quiz || ''} style={{ flex: 1, minWidth: 150 }} onChange={(e) => patch(i, { quiz: e.target.value })} />
+            <button className="iconmini danger" aria-label={'Delete ' + x.name} onClick={() => { if (window.confirm('Delete subject ' + x.name + '?')) up((n) => { n.subjects = sortedSubjects(n.subjects).filter((y, j) => j !== i); }); }}><Icon name="trash" size={15} /></button>
+          </div>
+          {x.quiz && x.quiz >= today() && <div className="sub" style={{ marginTop: 6 }}>Quiz {fmtDate(x.quiz)} · {countdownLabel(x.quiz)}</div>}
+        </div>
+      ))}
+      <div className="flex" style={{ marginTop: 10, flexWrap: 'wrap' }}>
+        <input className="grow" value={name} onChange={(e) => setName(e.target.value)} placeholder="New subject" style={{ minWidth: 160, border: '1px solid transparent', background: 'var(--surface-alt)', borderRadius: 16, padding: '14px 16px', fontWeight: 600 }} />
+        <input type="date" aria-label="New subject quiz date" value={quiz} onChange={(e) => setQuiz(e.target.value)} style={{ border: '1px solid transparent', background: 'var(--surface-alt)', borderRadius: 16, padding: '14px 16px', fontWeight: 600 }} />
+      </div>
+      <div className="flex" style={{ marginTop: 10 }}>
+        <button className={'chip' + (weak ? ' on' : '')} onClick={() => setWeak(!weak)}>Weak</button>
+        <button className="smallbtn" disabled={!name.trim()} onClick={() => { up((n) => { n.subjects = [...(n.subjects || []), { name: name.trim(), weak, quiz }]; }); setName(''); setQuiz(''); setWeak(false); }}>Add subject</button>
+      </div>
+    </div>
   );
 }
 
