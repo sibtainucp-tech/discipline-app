@@ -118,6 +118,9 @@ function isOverdue(task) {
   return false;
 }
 const prioPts = (t) => ({ Urgent: 60, High: 45, Medium: 30, Low: 15 }[t.priority] || 30) + Math.min(30, Math.round((t.effort || 30) / 3));
+// Blocks the old version auto-created. Only untouched (pending) ones count as starter quests.
+const STARTER_TITLES = ['Plan and Phone Parking', 'Social slot', 'Night report'];
+const isStarterBlock = (b) => b.status === 'pending' && (STARTER_TITLES.includes(b.title) || b.title.startsWith('Study: ') || / block$/.test(b.title));
 
 // ---------- native / browser notifications ----------
 async function notifyNative(title, body) {
@@ -163,31 +166,13 @@ export default function App() {
   const [sheet, setSheet] = useState(null); // add | task | block | habit | category | catdetail | notifs | settings | rewards | records
   const [editTask, setEditTask] = useState(null);
   const [editCat, setEditCat] = useState(null);
+  const [editBlock, setEditBlock] = useState(null);
   const [catId, setCatId] = useState(null);
   const [lock, setLock] = useState(null); // {kind:'block'|'task', id, date}
   const first = useRef(true);
 
   useEffect(() => { try { localStorage.setItem(KEY, JSON.stringify(s)); } catch (e) { /* storage unavailable, keep running */ } }, [s]);
   const up = (fn) => setS((p) => { const n = structuredClone(p); fn(n); return n; });
-
-  // generate today's blocks once onboarded
-  useEffect(() => {
-    if (!s.onboarded) return;
-    const t = today();
-    if (s.blocks.some((b) => b.date === t)) return;
-    up((n) => {
-      const cats = n.categories;
-      const mk = (title, catName, mins, type, pts) => ({ id: uid(), date: t, title, categoryId: (cats.find((c) => c.name === catName) || cats[0] || {}).id, minutes: mins, type, points: pts, status: 'pending' });
-      const weak = n.subjects.find((x) => x.weak) || n.subjects[0];
-      const list = [];
-      list.push(mk('Plan and Phone Parking', n.areas[0], 10, 'focus', 10));
-      if (n.areas.includes('Study')) list.push(mk('Study: ' + (weak ? weak.name : 'weakest subject'), 'Study', 50, 'focus', 50));
-      n.areas.filter((a) => a !== 'Study').slice(0, 2).forEach((a) => list.push(mk(a + ' block', a, 50, 'focus', 50)));
-      list.push(mk('Social slot', 'Personal', 15, 'social', 10));
-      list.push(mk('Night report', 'Personal', 10, 'report', 20));
-      n.blocks.push(...list);
-    });
-  }, [s.onboarded]);
 
   // notification engine
   useEffect(() => {
@@ -219,7 +204,7 @@ export default function App() {
   const todaysTasks = s.tasks.filter((task) => occursOn(task, t));
   const catOf = (id) => s.categories.find((c) => c.id === id) || { name: 'General', color: '#c6e265', icon: 'flag' };
   const focusBlocks = todaysBlocks.filter((b) => b.type === 'focus');
-  const socialUnlocked = focusBlocks.length > 0 && focusBlocks.every((b) => b.status === 'done');
+  const socialUnlocked = focusBlocks.every((b) => b.status === 'done');
   const doneCount = todaysBlocks.filter((b) => b.status === 'done').length + todaysTasks.filter((x) => occStatus(x, t) === 'done').length;
   const totalCount = todaysBlocks.length + todaysTasks.length;
   const streak = useMemo(() => {
@@ -249,6 +234,11 @@ export default function App() {
     up((n) => { n.snoozes[task.id] = Date.now() + 2 * 3600 * 1000; n.log.push({ id: uid(), date: t, text: 'Snoozed ' + task.title + ': ' + reason, points: 0 }); });
   };
 
+  const starterBlocks = s.blocks.filter(isStarterBlock);
+  const deleteBlock = (b) => { if (window.confirm('Delete "' + b.title + '"?')) up((n) => { n.blocks = n.blocks.filter((x) => x.id !== b.id); }); };
+  const deleteTask = (task) => { if (window.confirm('Delete "' + task.title + '"?')) up((n) => { n.tasks = n.tasks.filter((x) => x.id !== task.id); }); };
+  const removeStarters = () => up((n) => { n.blocks = n.blocks.filter((b) => !isStarterBlock(b)); n.starterCleanupDismissed = true; });
+
   if (!s.onboarded) return <Onboarding onDone={(data) => up((n) => { Object.assign(n, data); n.onboarded = true; })} />;
 
   const nextBlock = todaysBlocks.find((b) => b.status === 'pending' && (b.type !== 'social' || socialUnlocked)) || todaysBlocks.find((b) => b.status === 'pending');
@@ -268,14 +258,16 @@ export default function App() {
           {b.status === 'failed' && <span className="statuspill">Failed</span>}
         </div>
         <div className="meta"><Icon name="clock" size={14} />{b.minutes} min · +{b.points} pts{lockedSocial ? ' · Complete focus blocks first' : ''}</div>
-        {b.status !== 'done' && (
-          <div className="acts">
+        <div className="acts">
+          {b.status !== 'done' && (
             <button className={isNight ? 'limepill' : 'blackpill'} disabled={lockedSocial} style={lockedSocial ? { opacity: .45 } : {}}
               onClick={() => b.type === 'report' ? document.getElementById('nightreport')?.scrollIntoView({ behavior: 'smooth' }) : setLock({ kind: 'block', id: b.id, date: t })}>
               <Icon name={b.type === 'report' ? 'moon' : 'lock'} size={18} />{b.type === 'report' ? 'Write Night Report' : b.type === 'social' ? 'Start Social Timer' : 'Lock In'}
             </button>
-          </div>
-        )}
+          )}
+          <button className="ghostbtn" style={isNight ? { background: 'rgba(255,255,255,.14)', color: '#f4f1e6' } : {}} onClick={() => { setEditBlock(b); setSheet('block'); }}><Icon name="pencil" size={16} />Edit</button>
+          <button className="ghostbtn danger" style={isNight ? { background: 'rgba(255,255,255,.14)' } : {}} onClick={() => deleteBlock(b)}><Icon name="trash" size={16} />Delete</button>
+        </div>
       </div>
     );
   };
@@ -305,6 +297,17 @@ export default function App() {
             <button className="iconbtn" aria-label="Notifications" onClick={() => setSheet('notifs')}><Icon name="bell" size={21} />{unread > 0 && <span className="badge">{unread > 9 ? '9+' : unread}</span>}</button>
           </div>
 
+          {starterBlocks.length > 0 && !s.starterCleanupDismissed && (
+            <div className="card cardin" style={{ marginTop: 16 }}>
+              <h2>Starter quests found</h2>
+              <p className="sub" style={{ marginTop: 6 }}>{starterBlocks.length} pre-added quest{starterBlocks.length > 1 ? 's were' : ' was'} added by the old version. Remove {starterBlocks.length > 1 ? 'them' : 'it'}? Your own tasks, points and streak stay untouched.</p>
+              <div className="acts">
+                <button className="blackpill" onClick={removeStarters}><Icon name="trash" size={16} />Remove starter quests</button>
+                <button className="ghostbtn" onClick={() => up((n) => { n.starterCleanupDismissed = true; })}>Keep them</button>
+              </div>
+            </div>
+          )}
+
           <div className="hero topo cardin">
             <div className="inner">
               <div className="eyebrow">Next up · {new Date().toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}</div>
@@ -316,10 +319,18 @@ export default function App() {
                   <Icon name={nextBlock.type === 'report' ? 'moon' : 'play'} size={20} />
                   {nextBlock.type === 'social' && !socialUnlocked ? 'Locked' : nextBlock.type === 'report' ? 'Write Night Report' : nextBlock.type === 'social' ? 'Start Social Timer' : 'Lock In'}
                 </button>
+                <div className="acts">
+                  <button className="ghostbtn" style={{ background: 'rgba(255,255,255,.14)', color: '#f4f1e6' }} onClick={() => { setEditBlock(nextBlock); setSheet('block'); }}><Icon name="pencil" size={16} />Edit</button>
+                  <button className="ghostbtn danger" style={{ background: 'rgba(255,255,255,.14)' }} onClick={() => deleteBlock(nextBlock)}><Icon name="trash" size={16} />Delete</button>
+                </div>
               </>) : nextTask ? (<>
                 <h2>{nextTask.title}</h2>
                 <div className="meta">Due today · +{prioPts(nextTask)} pts</div>
                 <button className="primary" onClick={() => setLock({ kind: 'task', id: nextTask.id, date: t })}><Icon name="play" size={20} />Lock In</button>
+              </>) : totalCount === 0 ? (<>
+                <h2>No quests yet</h2>
+                <div className="meta">Your path starts empty. Add only what you choose.</div>
+                <button className="primary" onClick={() => setSheet('add')}><Icon name="plus" size={20} />Add your first quest</button>
               </>) : (<>
                 <h2>Day cleared</h2>
                 <div className="meta">Everything is done. Night report, then rest.</div>
@@ -348,11 +359,20 @@ export default function App() {
                     : (task.priority === 'High' || task.priority === 'Urgent') && <span className="statuspill" style={{ background: 'var(--coral)', color: '#fff' }}>{task.priority}</span>}
                 </div>
                 <div className="meta"><Icon name="clock" size={14} />{task.deadlineTime ? task.deadlineTime + ' · ' : ''}+{prioPts(task)} pts{task.repeat !== 'One time' ? ' · ' + task.repeat : ''}</div>
-                {!done && <div className="acts"><button className="blackpill" onClick={() => setLock({ kind: 'task', id: task.id, date: t })}><Icon name="lock" size={18} />Lock In</button></div>}
+                <div className="acts">
+                  {!done && <button className="blackpill" onClick={() => setLock({ kind: 'task', id: task.id, date: t })}><Icon name="lock" size={18} />Lock In</button>}
+                  <button className="ghostbtn" onClick={() => { setEditTask(task); setSheet('task'); }}><Icon name="pencil" size={16} />Edit</button>
+                  <button className="ghostbtn danger" onClick={() => deleteTask(task)}><Icon name="trash" size={16} />Delete</button>
+                </div>
               </div>
             );
           })}
-          {totalCount === 0 && <div className="empty">No quests yet. Tap + to add your first task.</div>}
+          {totalCount === 0 && (
+            <div className="empty">
+              <p style={{ margin: '0 0 14px' }}>No quests yet. Nothing is added for you. Add your first task or focus block when you are ready.</p>
+              <button className="blackpill" onClick={() => setSheet('add')}><Icon name="plus" size={18} />Add a quest</button>
+            </div>
+          )}
 
           <Deadlines s={s} catOf={catOf} setLock={setLock} onAll={() => setView('tasks')} />
           <CountsHabits s={s} up={up} />
@@ -418,7 +438,7 @@ export default function App() {
         </div>
       )}
       {sheet === 'task' && <TaskForm s={s} up={up} task={editTask} close={() => setSheet(null)} />}
-      {sheet === 'block' && <BlockForm s={s} up={up} close={() => setSheet(null)} />}
+      {sheet === 'block' && <BlockForm s={s} up={up} block={editBlock} close={() => { setSheet(null); setEditBlock(null); }} />}
       {sheet === 'habit' && <HabitForm s={s} up={up} close={() => setSheet(null)} />}
       {sheet === 'category' && <CategoryForm s={s} up={up} cat={editCat} close={() => setSheet(null)} />}
       {sheet === 'catdetail' && <CategoryDetail s={s} up={up} catId={catId} close={() => setSheet(null)} setEditTask={setEditTask} setSheet={setSheet} completeTask={completeTask} setLock={setLock} catOf={catOf} />}
@@ -605,7 +625,7 @@ function NightReport({ s, up }) {
   );
 }
 
-function TaskCard({ task, s, catOf, setSheet, setEditTask, completeTask, setLock }) {
+function TaskCard({ task, s, up, catOf, setSheet, setEditTask, completeTask, setLock }) {
   const t = today();
   const cat = catOf(task.categoryId);
   const due = nextDue(task);
@@ -645,6 +665,7 @@ function TaskCard({ task, s, catOf, setSheet, setEditTask, completeTask, setLock
         <button className="blackpill" onClick={() => setLock({ kind: 'task', id: task.id, date: t })}><Icon name="lock" size={18} />Work On It</button>
         {!doneToday && <button className="ghostbtn" onClick={() => completeTask(task, occursOn(task, t) ? t : due)}><Icon name="check" size={18} />Complete</button>}
         <button className="ghostbtn" onClick={() => { setEditTask(task); setSheet('task'); }}><Icon name="pencil" size={18} />Edit</button>
+        <button className="ghostbtn danger" onClick={() => { if (window.confirm('Delete "' + task.title + '"?')) up((n) => { n.tasks = n.tasks.filter((y) => y.id !== task.id); }); }}><Icon name="trash" size={18} />Delete</button>
       </div>
     </div>
   );
@@ -683,7 +704,7 @@ function TasksView({ s, up, catOf, setSheet, setEditTask, setEditCat, setCatId, 
         const items = s.tasks.filter((x) => x.type !== 'Habit' && fn(x));
         if (!items.length) return null;
         return (<div key={label}><div className="sectionhead"><h2>{label} <span style={{ color: 'var(--dim)', fontSize: 16 }}>{items.length}</span></h2></div>
-          {items.map((task) => <TaskCard key={task.id} task={task} s={s} catOf={catOf} setSheet={setSheet} setEditTask={setEditTask} completeTask={completeTask} setLock={setLock} />)}
+          {items.map((task) => <TaskCard key={task.id} task={task} s={s} up={up} catOf={catOf} setSheet={setSheet} setEditTask={setEditTask} completeTask={completeTask} setLock={setLock} />)}
         </div>);
       })}
       {s.tasks.length === 0 && <div className="empty">No tasks yet. Tap Quick Add Task and add the first one.</div>}
@@ -732,7 +753,7 @@ function CategoryDetail({ s, up, catId, close, setEditTask, setSheet, completeTa
       )}
       <div className="sectionhead"><h2>Tasks and Deadlines</h2></div>
       {tasks.length === 0 && <div className="empty">Nothing here yet.</div>}
-      {tasks.map((task) => <TaskCard key={task.id} task={task} s={s} catOf={catOf} setSheet={setSheet} setEditTask={setEditTask} completeTask={completeTask} setLock={(l) => { close(); setLock(l); }} />)}
+      {tasks.map((task) => <TaskCard key={task.id} task={task} s={s} up={up} catOf={catOf} setSheet={setSheet} setEditTask={setEditTask} completeTask={completeTask} setLock={(l) => { close(); setLock(l); }} />)}
       <div className="flex" style={{ marginTop: 18, flexWrap: 'wrap' }}>
         <button className="ghostbtn" onClick={() => setSheet('category')}><Icon name="pencil" size={18} />Edit category</button>
         <button className="ghostbtn danger" onClick={() => { if (window.confirm('Delete category ' + cat.name + '? Tasks stay, uncategorised.')) { up((n) => { n.categories = n.categories.filter((c) => c.id !== cat.id); }); close(); } }}><Icon name="trash" size={18} />Delete</button>
@@ -816,16 +837,17 @@ function TaskForm({ s, up, task, close }) {
   );
 }
 
-function BlockForm({ s, up, close }) {
-  const [title, setTitle] = useState(''); const [mins, setMins] = useState(50); const [cat, setCat] = useState((s.categories[0] || {}).id || '');
+function BlockForm({ s, up, block, close }) {
+  const [title, setTitle] = useState(block ? block.title : ''); const [mins, setMins] = useState(block ? block.minutes : 50); const [cat, setCat] = useState(block ? block.categoryId : (s.categories[0] || {}).id || '');
   return (
-    <Sheet title="Focus block" close={close}>
+    <Sheet title={block ? 'Edit focus block' : 'Focus block'} close={close}>
       <div className="field"><label>Title</label><input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="One thing, clearly" /></div>
       <div className="flex">
         <div className="field grow"><label>Minutes</label><input type="number" min="5" step="5" value={mins} onChange={(e) => setMins(Number(e.target.value))} /></div>
         <div className="field grow"><label>Category</label><select value={cat} onChange={(e) => setCat(e.target.value)}>{s.categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select></div>
       </div>
-      <button className="primary" disabled={!title.trim()} onClick={() => { up((n) => n.blocks.push({ id: uid(), date: today(), title: title.trim(), categoryId: cat, minutes: mins, type: 'focus', points: Math.round(mins), status: 'pending' })); close(); }}>Add to today's path</button>
+      <button className="primary" disabled={!title.trim()} onClick={() => { up((n) => { if (block) { const b = n.blocks.find((x) => x.id === block.id); if (b) Object.assign(b, { title: title.trim(), categoryId: cat, minutes: mins, points: Math.round(mins) }); } else n.blocks.push({ id: uid(), date: today(), title: title.trim(), categoryId: cat, minutes: mins, type: 'focus', points: Math.round(mins), status: 'pending' }); }); close(); }}>{block ? 'Save changes' : "Add to today's path"}</button>
+      {block && <button className="ghost danger" onClick={() => { if (window.confirm('Delete "' + block.title + '"?')) { up((n) => { n.blocks = n.blocks.filter((x) => x.id !== block.id); }); close(); } }}>Delete this quest</button>}
     </Sheet>
   );
 }
@@ -1145,6 +1167,10 @@ function Settings({ s, up, close }) {
       <div className="field"><label>Profile</label>
         <p className="sub">{s.name || 'No name'} · {(s.roles || []).join(', ')} · Focus {s.focusStart} to {s.focusEnd}</p>
       </div>
+      <div className="field"><label>Starter quests</label>
+        <p className="sub">Remove pre-added quests from the old version. Your own tasks, points and streak stay untouched.</p>
+        <button className="smallbtn" style={{ marginTop: 10 }} onClick={() => up((n) => { n.blocks = n.blocks.filter((b) => !isStarterBlock(b)); n.starterCleanupDismissed = true; })}>Remove starter quests</button>
+      </div>
       <button className="ghost danger" onClick={() => { if (window.confirm('Reset everything? This deletes all local data.')) { try { localStorage.removeItem(KEY); } catch (e) {} location.reload(); } }}>Reset app data</button>
     </Sheet>
   );
@@ -1155,7 +1181,7 @@ function LockIn({ s, up, lock, close, completeTask, catOf }) {
   const totalMins = lock.kind === 'block' ? (item ? item.minutes : 25) : Math.min(90, Math.max(10, item ? item.effort || 25 : 25));
   const [phase, setPhase] = useState('setup');
   const [checks, setChecks] = useState([false, false, false, false]);
-  const [what, setWhat] = useState(''); const [why, setWhy] = useState('');
+  const [what, setWhat] = useState(item ? item.title : ''); const [why, setWhy] = useState('');
   const [mins, setMins] = useState(totalMins);
   const [left, setLeft] = useState(totalMins * 60);
   const [reason, setReason] = useState(''); const [reflect, setReflect] = useState('');
@@ -1175,19 +1201,19 @@ function LockIn({ s, up, lock, close, completeTask, catOf }) {
         const b = n.blocks.find((x) => x.id === lock.id); if (!b) return;
         b.status = ok ? 'done' : 'failed';
         if (ok) { n.points += b.points; n.log.push({ id: uid(), date: today(), text: 'Block done: ' + b.title + (reflect ? ' · ' + reflect : ''), points: b.points }); }
-        else n.log.push({ id: uid(), date: today(), text: 'Block failed: ' + b.title + ' · ' + reason, points: 0 });
+        else n.log.push({ id: uid(), date: today(), text: 'Block failed: ' + b.title + (reason ? ' · ' + reason : ''), points: 0 });
       });
     } else if (ok) completeTask(item, lock.date);
-    else up((n) => n.log.push({ id: uid(), date: today(), text: 'Session failed: ' + item.title + ' · ' + reason, points: 0 }));
+    else up((n) => n.log.push({ id: uid(), date: today(), text: 'Session failed: ' + item.title + (reason ? ' · ' + reason : ''), points: 0 }));
     close();
   };
   if (phase === 'setup') {
     return (
       <Sheet title={item.title + ': Lock In'} close={close}>
-        <div className="sandbox" style={{ fontWeight: 600, color: 'var(--dim)' }}>Park the phone first. Then tell the app exactly what and why.</div>
+        <div className="sandbox" style={{ fontWeight: 600, color: 'var(--dim)' }}>One tap starts the timer. The fields below are optional, fill them only if they help.</div>
         <div style={{ marginTop: 16 }}>
-          <div className="field"><label>Exactly what will you do?</label><input value={what} onChange={(e) => setWhat(e.target.value)} placeholder="One clear task" /></div>
-          <div className="field"><label>Why does it matter?</label><input value={why} onChange={(e) => setWhy(e.target.value)} placeholder="Your reason" /></div>
+          <div className="field"><label>What will you do? (optional)</label><input value={what} onChange={(e) => setWhat(e.target.value)} placeholder="One clear task" /></div>
+          <div className="field"><label>Why does it matter? (optional)</label><input value={why} onChange={(e) => setWhy(e.target.value)} placeholder="Your reason" /></div>
           <div className="field"><label>Duration</label>
             <div className="flex">
               {[25, totalMins, 45].filter((v, i, a) => a.indexOf(v) === i).map((m) => (
@@ -1196,12 +1222,12 @@ function LockIn({ s, up, lock, close, completeTask, catOf }) {
               ))}
             </div>
           </div>
-          <div className="field"><label>Phone parking</label>
-            {['Phone on silent', 'Phone away, on charge', 'Water nearby', 'Task written above'].map((label, i) => (
+          <div className="field"><label>Phone parking (optional)</label>
+            {['Phone on silent', 'Phone away, on charge', 'Water nearby', 'One task only'].map((label, i) => (
               <label key={label} className="check"><input type="checkbox" checked={checks[i]} onChange={() => setChecks(checks.map((c, j) => j === i ? !c : c))} />{label}</label>
             ))}
           </div>
-          <button className="primary black" disabled={!checks.every(Boolean) || !what.trim() || !why.trim()} onClick={() => setPhase('run')}>
+          <button className="primary black" onClick={() => setPhase('run')}>
             <Icon name="lock" size={20} />Lock In, Start the Timer
           </button>
           <p className="sub" style={{ textAlign: 'center', marginTop: 12 }}>{mins} minutes. Phone away, only this task.</p>
@@ -1241,11 +1267,11 @@ function LockIn({ s, up, lock, close, completeTask, catOf }) {
           </div>
         </>)}
         {phase === 'fail' && (<>
-          <h2 style={{ fontSize: 24, fontWeight: 900, margin: '28px 0 8px' }}>Failed exit needs a reason</h2>
-          <p style={{ color: 'rgba(255,255,255,.7)', fontWeight: 600, margin: '0 0 16px' }}>Honest, no guilt. It goes in the record, and the social slot stays locked.</p>
+          <h2 style={{ fontSize: 24, fontWeight: 900, margin: '28px 0 8px' }}>Stopping here?</h2>
+          <p style={{ color: 'rgba(255,255,255,.7)', fontWeight: 600, margin: '0 0 16px' }}>Honest, no guilt. A reason is optional. It goes in the record, and the social slot stays locked.</p>
           <div style={{ width: '100%' }}>
-            <textarea rows="3" placeholder="Why are you stopping?" value={reason} onChange={(e) => setReason(e.target.value)} />
-            <button className="primary coral" style={{ marginTop: 4 }} disabled={!reason.trim()} onClick={() => finish(false)}>Mark as Failed</button>
+            <textarea rows="3" placeholder="Why are you stopping? (optional)" value={reason} onChange={(e) => setReason(e.target.value)} />
+            <button className="primary coral" style={{ marginTop: 4 }} onClick={() => finish(false)}>Mark as Failed</button>
             <button className="ghost" style={{ color: 'rgba(255,255,255,.75)', marginTop: 8 }} onClick={() => setPhase('run')}>Back to the block</button>
           </div>
         </>)}
