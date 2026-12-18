@@ -21,7 +21,7 @@ public class MainActivity extends Activity {
           DownloadManager.Request req=new DownloadManager.Request(Uri.parse(url));
           req.setTitle("Questbound update"); req.setDescription("Downloading the latest Questbound");
           req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-          req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS,"questbound.apk");
+          String fname="questbound-"+System.currentTimeMillis()+".apk"; req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS,fname);
           req.setMimeType("application/vnd.android.package-archive");
           final long id=dm.enqueue(req);
           BroadcastReceiver done=new BroadcastReceiver(){
@@ -52,7 +52,7 @@ public class MainActivity extends Activity {
   protected void onCreate(Bundle b){ super.onCreate(b);
     if(Build.VERSION.SDK_INT>=33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED) requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},1);
     WebView w=new WebView(this); setContentView(w);
-    WebSettings s=w.getSettings(); s.setJavaScriptEnabled(true); s.setDomStorageEnabled(true); s.setAllowFileAccess(true); s.setDatabaseEnabled(true); s.setAllowContentAccess(true);
+    WebSettings s=w.getSettings(); s.setCacheMode(WebSettings.LOAD_NO_CACHE); w.clearCache(true); s.setJavaScriptEnabled(true); s.setDomStorageEnabled(true); s.setAllowFileAccess(true); s.setDatabaseEnabled(true); s.setAllowContentAccess(true);
     w.addJavascriptInterface(new Bridge(),"AndroidBridge");
     w.setWebViewClient(new WebViewClient());
     // Without a WebChromeClient, window.prompt/confirm/alert are silently ignored.
@@ -77,6 +77,6 @@ public class MainActivity extends Activity {
         return true;
       }
     });
-    w.loadUrl("file:///android_asset/index.html");
+    try{ int vc=getPackageManager().getPackageInfo(getPackageName(),0).versionCode; android.content.SharedPreferences sp=getSharedPreferences("qb",MODE_PRIVATE); if(sp.getInt("vc",0)!=vc){ w.clearCache(true); sp.edit().putInt("vc",vc).apply(); } }catch(Exception e){} w.loadUrl("file:///android_asset/index.html?v="+System.currentTimeMillis());
   }
 }
