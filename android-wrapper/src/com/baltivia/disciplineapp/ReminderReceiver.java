@@ -23,4 +23,18 @@ public class ReminderReceiver extends BroadcastReceiver {
     set.add(id+"\t"+at+"\t"+title.replace("\t"," ")+"\t"+body.replace("\t"," "));
     sp.edit().putStringSet("items",set).apply();
   }
+  public static void cancel(Context c,int id){
+    Intent i=new Intent(c,ReminderReceiver.class);
+    PendingIntent pi=PendingIntent.getBroadcast(c,id,i,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
+    AlarmManager am=(AlarmManager)c.getSystemService(Context.ALARM_SERVICE);
+    am.cancel(pi); pi.cancel();
+    NotificationManager nm=(NotificationManager)c.getSystemService(Context.NOTIFICATION_SERVICE);
+    nm.cancel(id);
+    SharedPreferences sp=c.getSharedPreferences("reminders",Context.MODE_PRIVATE);
+    java.util.Set<String> set=new java.util.HashSet<>();
+    for(String item: sp.getStringSet("items",new java.util.HashSet<>())){
+      if(!item.startsWith(id+"\t")) set.add(item);
+    }
+    sp.edit().putStringSet("items",set).apply();
+  }
 }
